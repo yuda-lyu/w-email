@@ -1,14 +1,14 @@
 {
   "name": "w-email",
-  "version": "1.1.53",
+  "version": "1.1.54",
   "main": "dist/w-email.umd.js",
   "dependencies": {
     "nodemailer": "^10.6.1",
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.89"
   },
   "devDependencies": {
     "mailparser": "^3.15.0",
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
