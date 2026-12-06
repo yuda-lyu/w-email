@@ -2,10 +2,12 @@ import nodemailer from 'nodemailer'
 import get from 'lodash-es/get.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import isEmail from 'wsemi/src/isEmail.mjs'
 
 
@@ -24,7 +26,7 @@ function toText(v) {
     if (isstr(v)) {
         return v
     }
-    if (typeof v === 'number' && Number.isFinite(v)) {
+    if (isenum(v)) {
         return String(v)
     }
     return null
@@ -126,14 +128,14 @@ function isAttachment(a) {
     if (a.raw) {
         return true
     }
-    if (isstr(a.path) && a.path !== '') {
+    if (isestr(a.path)) {
         return true
     }
-    if (isstr(a.href) && a.href !== '') {
+    if (isestr(a.href)) {
         return true
     }
     let c = a.content
-    return isstr(c) || Buffer.isBuffer(c) || (!!c && typeof c.pipe === 'function')
+    return isstr(c) || Buffer.isBuffer(c) || (!!c && isfun(c.pipe))
 }
 
 
@@ -202,7 +204,7 @@ function normAttachments(opt) {
  * @param {String} opt.srcEmail 輸入寄件人email信箱字串，亦作為登入郵件伺服器之帳號，須符合email檢核規則
  * @param {String} [opt.srcPW=''] 輸入寄件人email密碼字串，可為數字，郵件伺服器未要求登入時可為空字串，預設''
  * @param {String} [opt.srcHost='smtp.gmail.com'] 輸入郵件伺服器位址字串，去除前後空白後不可為空，預設'smtp.gmail.com'
- * @param {Number|String} [opt.srcPort=587] 輸入郵件伺服器連接埠，可為正整數或其字串，範圍1至65535，465使用SSL/TLS連線，其他連接埠於伺服器支援時使用STARTTLS(伺服器未宣告STARTTLS時以明文連線與登入)，預設587
+ * @param {Number|String} [opt.srcPort=587] 輸入郵件伺服器連接埠，可為正整數或其十進位字串(去除前後空白)，範圍1至65535，不收0x10、0b11、0o17等進位前綴字串與1.0000000000000001等精度遺失之字串，465使用SSL/TLS連線，其他連接埠於伺服器支援時使用STARTTLS(伺服器未宣告STARTTLS時以明文連線與登入)，預設587
  * @param {String} [opt.emTitle=''] 輸入郵件名稱字串，可為數字，預設''
  * @param {String|Buffer} [opt.emContent=''] 輸入郵件訊息字串，以html寄送，可為數字或Buffer，預設''
  * @param {String|Array} [opt.toEmails=[]] 輸入收件人email字串或陣列，須符合email檢核規則與收件人規則，預設[]
@@ -276,12 +278,12 @@ function WEmail(opt = {}) {
         srcHost = srcHost.trim()
         //gmail外寄郵件 (SMTP) 伺服器
 
-        //郵件伺服器連接埠, 可為正整數或其字串
+        //郵件伺服器連接埠, 可為正整數或其十進位字串(iseint不收0x10等進位前綴字串), 判定後取值為Number(v)
         let srcPort = getOpt(opt, 'srcPort', 587)
-        if (!ispint(srcPort) || cint(srcPort) > 65535) {
+        if (!iseint(srcPort, { min: 1, max: 65535 })) {
             return fail('srcPort is not valid port')
         }
-        srcPort = cint(srcPort)
+        srcPort = Number(srcPort)
         //安全資料傳輸層 (SSL) 通訊埠：465
         //傳輸層安全性 (TLS)/STARTTLS 通訊埠：587
 

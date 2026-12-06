@@ -1,4 +1,5 @@
 import assert from 'assert'
+import { Readable } from 'stream'
 import nodemailer from 'nodemailer'
 import WEmail from '../src/WEmail.mjs'
 
@@ -99,6 +100,27 @@ describe('unit-WEmail-opt', function() {
             ['Q5', 'srcPort為物件', { ...base, srcPort: {} }, 'srcPort is not valid port'],
             ['Q7', 'srcPort為陣列', { ...base, srcPort: [8025] }, 'srcPort is not valid port'],
             ['Q8', 'srcPort為Infinity', { ...base, srcPort: Infinity }, 'srcPort is not valid port'],
+            ['Q9', 'srcPort為NaN', { ...base, srcPort: NaN }, 'srcPort is not valid port'],
+            //spec: srcPort可為正整數或其字串(十進位), 範圍1至65535; 以下進位前綴字串非十進位, 原被當成16、3、15、65535收下而連到非預期之埠
+            ['PX1', 'srcPort為十六進位字串0x10(原被當16收下)', { ...base, srcPort: '0x10' }, 'srcPort is not valid port'],
+            ['PX2', 'srcPort為大寫前綴之十六進位字串0X10', { ...base, srcPort: '0X10' }, 'srcPort is not valid port'],
+            ['PX3', 'srcPort為二進位字串0b11(原被當3收下)', { ...base, srcPort: '0b11' }, 'srcPort is not valid port'],
+            ['PX4', 'srcPort為八進位字串0o17(原被當15收下)', { ...base, srcPort: '0o17' }, 'srcPort is not valid port'],
+            ['PX5', 'srcPort為十六進位字串0xFFFF(原被當65535收下)', { ...base, srcPort: '0xFFFF' }, 'srcPort is not valid port'],
+            ['PX6', 'srcPort為前後空白之十六進位字串', { ...base, srcPort: ' 0x1F90 ' }, 'srcPort is not valid port'],
+            ['PX7', 'srcPort為字串0', { ...base, srcPort: '0' }, 'srcPort is not valid port'],
+            ['PX8', 'srcPort為字串65536', { ...base, srcPort: '65536' }, 'srcPort is not valid port'],
+            ['PX9', 'srcPort為字串-1', { ...base, srcPort: '-1' }, 'srcPort is not valid port'],
+            //精度遺失之十進位字串: 非十進位整數之精確表示, 原被四捨五入後收下(如1.9999999999999999999連到埠2)
+            ['PX10', 'srcPort為精度遺失之字串1.0000000000000001(原被當1收下)', { ...base, srcPort: '1.0000000000000001' }, 'srcPort is not valid port'],
+            ['PX11', 'srcPort為精度遺失之字串65535.0000000000000001(原被當65535收下)', { ...base, srcPort: '65535.0000000000000001' }, 'srcPort is not valid port'],
+            ['PX12', 'srcPort為精度遺失之字串1.9999999999999999999(原被當2收下)', { ...base, srcPort: '1.9999999999999999999' }, 'srcPort is not valid port'],
+            //spec: 文字欄位為字串或有限數字, NaN與正負Infinity不是有限數字
+            ['TX1', 'srcName為NaN', { ...base, srcName: NaN }, 'srcName is not string'],
+            ['TX2', 'srcName為Infinity', { ...base, srcName: Infinity }, 'srcName is not string'],
+            ['TX3', 'srcPW為-Infinity', { ...base, srcPW: -Infinity }, 'srcPW is not string'],
+            ['TX4', 'emTitle為NaN', { ...base, emTitle: NaN }, 'emTitle is not string'],
+            ['TX5', 'emContent為Infinity', { ...base, emContent: Infinity }, 'emContent is not string'],
             ['S3', 'emTitle為物件', { ...base, emTitle: {} }, 'emTitle is not string'],
             ['SB1', 'emTitle為布林', { ...base, emTitle: true }, 'emTitle is not string'],
             ['C3', 'emContent為物件', { ...base, emContent: {} }, 'emContent is not string'],
@@ -114,6 +136,11 @@ describe('unit-WEmail-opt', function() {
             ['M10', '附件content為數字', { ...base, emAttachments: { filename: 'x.txt', content: 123 } }, 'emAttachments is not valid attachment'],
             ['M11', '附件path為數字', { ...base, emAttachments: { filename: 'x.txt', path: 123 } }, 'emAttachments is not valid attachment'],
             ['M12', '附件filename為數字', { ...base, emAttachments: [{ filename: 'a.txt', content: 'a' }, { filename: 123, content: 'x' }] }, 'emAttachments[1] is not valid attachment'],
+            //spec: content須為字串、Buffer或可讀串流(具pipe函數)
+            ['AT1', '附件content為pipe非函數之物件', { ...base, emAttachments: { filename: 'x.txt', content: { pipe: 'not-a-function' } } }, 'emAttachments is not valid attachment'],
+            ['AT2', '附件content為null', { ...base, emAttachments: { filename: 'x.txt', content: null } }, 'emAttachments is not valid attachment'],
+            ['AT3', '附件content為無pipe之物件', { ...base, emAttachments: { filename: 'x.txt', content: {} } }, 'emAttachments is not valid attachment'],
+            ['AT4', '附件href為數字', { ...base, emAttachments: { filename: 'x.txt', href: 123 } }, 'emAttachments is not valid attachment'],
             ['T2', 'toEmails為數字', { ...base, toEmails: 123 }, 'toEmails is not string or array'],
             ['T3', 'toEmails為位址物件', { ...base, toEmails: { name: 'A', address: 'a@example.com' } }, 'toEmails is not string or array'],
             ['A08', 'toEmails為逗號串接', { ...base, toEmails: 'a@example.com,b@example.com' }, 'toEmails is not email'],
@@ -226,6 +253,14 @@ describe('unit-WEmail-opt', function() {
             ['P1', '字串8025', '8025', 8025, false],
             ['QB1', '下界1', 1, 1, false],
             ['QB2', '上界65535', 65535, 65535, false],
+            ['P9', '字串80', '80', 80, false],
+            ['P10', '字串下界1', '1', 1, false],
+            ['P11', '字串上界65535', '65535', 65535, false],
+            //行為保持(非JSDoc承諾): 十進位之等值寫法, 判定與取值同改前(iseint收、Number(v)取值, 與改前cint(v)同值); 取值若誤用parseInt會得5、0587得0587等
+            ['D1', '前導零字串0587(行為保持)', '0587', 587, false],
+            ['D2', '帶正號字串+587(行為保持)', '+587', 587, false],
+            ['D3', '帶小數點零字串587.0(行為保持)', '587.0', 587, false],
+            ['D4', '科學記號字串5.87e2(行為保持)', '5.87e2', 587, false],
         ]
 
         for (let [id, desc, srcPort, port, secure] of portCases) {
@@ -292,6 +327,31 @@ describe('unit-WEmail-opt', function() {
             for (let opt of opts) {
                 let r = await settle(opt)
                 assert.strict.equal(r.state, 'fulfilled')
+            }
+        })
+
+        it('TX6: 有限數字轉為字串後交給寄送(寄件人名稱、密碼、標題、內容)', async function() {
+            //spec: srcName、srcPW、emTitle、emContent可為數字(轉為字串), 含-0與小數
+            let r = await settle({ ...base, srcName: 7, srcPW: -0, emTitle: 123, emContent: 45.5 })
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.equal(calls[0].transportOptions.auth.pass, '0')
+            assert.strict.equal(calls[0].mailOptions.from.name, '7')
+            assert.strict.equal(calls[0].mailOptions.subject, '123')
+            assert.strict.equal(calls[0].mailOptions.html, '45.5')
+        })
+
+        it('AT5: 附件content為可讀串流或具pipe函數之物件時通過檢核', async function() {
+            //spec: content可為字串、Buffer或可讀串流; 檢核為具pipe函數之判定(行為保持, 非嚴格之串流判定), 故第2項之物件亦通過
+            let opts = [
+                { ...base, emAttachments: { filename: 'x.txt', content: Readable.from(['x']) } },
+                { ...base, emAttachments: { filename: 'x.txt', content: { pipe() {} } } },
+                { ...base, emAttachments: { filename: 'x.txt', content: Buffer.from('x') } },
+            ]
+            for (let opt of opts) {
+                calls = []
+                let r = await settle(opt)
+                assert.strict.equal(r.state, 'fulfilled')
+                assert.strict.equal(calls.length, 1)
             }
         })
 

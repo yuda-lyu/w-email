@@ -1,6 +1,6 @@
 {
   "name": "w-email",
-  "version": "1.1.62",
+  "version": "1.1.63",
   "main": "dist/w-email.umd.js",
   "dependencies": {
     "nodemailer": "^10.6.1",
