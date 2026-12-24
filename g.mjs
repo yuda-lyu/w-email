@@ -7,8 +7,7 @@ import WEmail from './src/WEmail.mjs'
 //ad
 let fp = path.resolve('../', './_data', 'ad.txt')
 let j = fs.readFileSync(fp, 'utf8')
-let ad = JSON.parse(j)
-console.log(ad)
+let ad = JSON.parse(j) //含密碼, 不輸出
 
 //opt
 let opt = {
@@ -17,11 +16,12 @@ let opt = {
     srcPW: ad.srcPW,
     srcHost: ad.srcHost,
     srcPort: ad.srcPort,
+    requireTLS: true,
     emTitle: 'test title',
     emContent: '<h4>test head</h4>' + '<div>test content</div>',
-    toEmails: 'firsemisphere@gmail.com',
-    //toEmailsCC: 'firsemisphere@gmail.com',
-    //toEmailsBCC: 'firsemisphere@gmail.com',
+    toEmails: ad.srcEmail, //寄給自己
+    //toEmailsCC: 'cc email',
+    //toEmailsBCC: 'bcc email',
     emAttachments: {
         filename: 'att.txt',
         path: path.resolve('../', './_data', 'att.txt')
@@ -30,8 +30,9 @@ let opt = {
 
 //WEmail
 new WEmail(opt)
-    .then((msg) => {
-        console.log('then', msg)
+    .then((res) => {
+        console.log('then', res)
+        // => then { response: '250 ...', accepted: [ ... ], rejected: [] }
     })
     .catch((err) => {
         console.log('catch', err)

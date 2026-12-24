@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import tls from 'tls'
 import crypto from 'crypto'
+import nodemailer from 'nodemailer'
 import { simpleParser } from 'mailparser'
 import WEmail from '../src/WEmail.mjs'
 import { startFakeSmtp, getClosedPort } from './tools/fakeSmtp.mjs'
@@ -65,7 +66,7 @@ async function send(opt, srvOpt = {}) {
 
 describe('api-WEmail-smtp', function() {
     //spec(src/WEmail.mjs JSDoc): 以srcEmail與srcPW登入srcHost:srcPort寄信; 寄件人顯示名稱為srcName; 收件人、副本、密件為toEmails、toEmailsCC、toEmailsBCC;
-    //主旨為emTitle, 內容以html寄送emContent, 附件為emAttachments; resolve回傳郵件伺服器回應字串(部分收件人被拒仍為resolve);
+    //主旨為emTitle, 內容以html寄送emContent, 附件為emAttachments; resolve回傳物件{ response, accepted, rejected }(部分收件人被拒仍為resolve);
     //寄送失敗時reject Error物件(通常帶code); 輸入檢核失敗時不連線
 
     before(function() {
@@ -83,7 +84,7 @@ describe('api-WEmail-smtp', function() {
 
         it('A01: 基本寄送, resolve伺服器回應, 以srcEmail登入, 信封與標頭正確', async function() {
             let { r, sess, mail } = await send(base)
-            assert.strict.deepEqual(r, { state: 'fulfilled', value: '250 2.0.0 OK queued' }) //spec: resolve回傳郵件伺服器回應字串
+            assert.strict.deepEqual(r, { state: 'fulfilled', value: { response: '250 2.0.0 OK queued', accepted: ['to1@example.com'], rejected: [] } }) //spec: resolve回傳物件{ response, accepted, rejected }
             assert.strict.equal(sess.auth.user, 'sender@example.com')
             assert.strict.equal(sess.auth.pass, 'pw-123')
             assert.strict.equal(sess.mailFrom, 'sender@example.com')
@@ -292,10 +293,24 @@ describe('api-WEmail-smtp', function() {
             assert.strict.equal(r.value.code, 'EENVELOPE')
         })
 
-        it('B03: 兩位收件人其一被拒, 仍resolve', async function() {
+        it('B03: 兩位收件人其一被拒, 仍resolve並由rejected回傳被拒者', async function() {
             let { r, sess } = await send({ ...base, toEmails: ['a@example.com', 'b@example.com'] }, { rcptReject: ['b@example.com'] })
-            assert.strict.deepEqual(r, { state: 'fulfilled', value: '250 2.0.0 OK queued' }) //spec: 部分收件人被伺服器拒收時仍為resolve
+            //spec: 部分收件人被拒收時仍為resolve, 須由rejected得知
+            assert.strict.deepEqual(r, { state: 'fulfilled', value: { response: '250 2.0.0 OK queued', accepted: ['a@example.com'], rejected: ['b@example.com'] } })
             assert.strict.deepEqual(sess.rcptTo, ['a@example.com', 'b@example.com'])
+        })
+
+        it('B03b: accepted與rejected含副本與密件副本, 為實際寄送之位址(網域小寫與punycode, 重複者併為一筆)', async function() {
+            let { r, sess } = await send({
+                ...base,
+                toEmails: ['To1@Example.COM', 'user@例子.測試'],
+                toEmailsCC: ['cc1@example.com', 'To1@example.com'],
+                toEmailsBCC: ['bcc1@example.com', 'bcc2@example.com'],
+            }, { rcptReject: ['cc1@example.com', 'bcc2@example.com'] })
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.deepEqual(r.value.accepted, ['To1@example.com', 'user@xn--fsqu00a.xn--g6w251d', 'bcc1@example.com'])
+            assert.strict.deepEqual(r.value.rejected, ['cc1@example.com', 'bcc2@example.com'])
+            assert.strict.deepEqual([...sess.rcptTo].sort(), [...r.value.accepted, ...r.value.rejected].sort()) //兩者合計即送交伺服器之全部收件人, 無遺漏
         })
 
         it('B04: 信件內容被拒, reject Error EMESSAGE', async function() {
@@ -335,7 +350,7 @@ describe('api-WEmail-smtp', function() {
     })
 
     describe('STARTTLS', function() {
-        //spec: 465以外之連接埠於伺服器支援時使用STARTTLS; 伺服器未宣告STARTTLS時以明文連線與登入
+        //spec: 465以外之連接埠於伺服器支援時使用STARTTLS; 伺服器未宣告STARTTLS時, requireTLS為false者以明文連線與登入, 為true者仍要求升級, 升級不成即reject且不登入
         //測試憑證於執行時以Node內建crypto產生(test/tools/genCert.mjs), 並暫時加入預設信任憑證, 每案後還原
 
         let cert = null
@@ -376,11 +391,103 @@ describe('api-WEmail-smtp', function() {
             assert.strict.equal(sess.cmds.includes('STARTTLS'), true)
         })
 
-        it('TLS3: 伺服器未宣告STARTTLS時以明文登入(已知限制)', async function() {
-            let { r, sess } = await send(base)
+        it('TLS3: requireTLS未給定、null或false時, 伺服器未宣告STARTTLS者以明文登入(預設行為)', async function() {
+            for (let o of [{}, { requireTLS: undefined }, { requireTLS: null }, { requireTLS: false }]) {
+                let { r, sess } = await send({ ...base, ...o })
+                assert.strict.equal(r.state, 'fulfilled')
+                assert.strict.equal(sess.tls, false)
+                assert.strict.equal(sess.auth.pass, 'pw-123')
+                assert.strict.equal(sess.cmds.includes('STARTTLS'), false)
+            }
+        })
+
+        it('TLS4: requireTLS為true而伺服器未宣告STARTTLS時reject Error ETLS, 帳密與信件皆未送出', async function() {
+            //對照: 同一伺服器於TLS3收到明文帳密; auth為none者連信件內容亦不得以明文送出
+            for (let auth of ['accept', 'none']) {
+                let { r, sessions, sess } = await send({ ...base, requireTLS: true }, { auth })
+                assert.strict.equal(r.state, 'rejected', auth)
+                assert.strict.ok(r.value instanceof Error, auth)
+                assert.strict.equal(r.value.code, 'ETLS', auth)
+                assert.strict.equal(sessions.length, 1, auth) //未另開連線重試
+                assert.strict.deepEqual(sess.cmds.map((c) => c.split(' ')[0]), ['EHLO', 'STARTTLS'], auth) //伺服器所收全部指令, 無AUTH、MAIL、RCPT、DATA
+                assert.strict.equal(sess.auth, null, auth)
+                assert.strict.equal(sess.data, null, auth)
+                assert.strict.equal(JSON.stringify([r.value.message, r.value.stack, r.value]).includes('pw-123'), false, auth)
+            }
+        })
+
+        it('TLS5: requireTLS為true而伺服器不支援EHLO時reject Error ECONNECTION, 不改以HELO明文登入', async function() {
+            //對照: 未要求加密時改用HELO並以明文送出帳密
+            let r0 = await send(base, { ehloReject: true })
+            assert.strict.equal(r0.r.state, 'fulfilled')
+            assert.strict.equal(r0.sess.cmds.some((c) => c.startsWith('HELO ')), true)
+            assert.strict.equal(r0.sess.auth.pass, 'pw-123')
+            let { r, sess } = await send({ ...base, requireTLS: true }, { ehloReject: true })
+            assert.strict.ok(r.value instanceof Error)
+            assert.strict.equal(r.value.code, 'ECONNECTION')
+            assert.strict.deepEqual(sess.cmds.map((c) => c.split(' ')[0]), ['EHLO'])
+            assert.strict.equal(sess.auth, null)
+            assert.strict.equal(sess.data, null)
+        })
+
+        it('TLS6: requireTLS為true且伺服器宣告STARTTLS時, 升級TLS後寄送', async function() {
+            caOri = tls.getCACertificates('default')
+            tls.setDefaultCACertificates([...caOri, cert.cert])
+            let { r, sess } = await send({ ...base, requireTLS: true }, { tls: cert })
             assert.strict.equal(r.state, 'fulfilled')
-            assert.strict.equal(sess.tls, false)
+            assert.strict.equal(sess.tls, true)
+            let cmds = sess.cmds.map((c) => c.split(' ')[0]).filter((c) => c !== 'QUIT') //寄送完成後是否送出QUIT依nodemailer, 不在本案內
+            assert.strict.deepEqual(cmds, ['EHLO', 'STARTTLS', 'EHLO', 'AUTH', 'MAIL', 'RCPT', 'DATA'])
             assert.strict.equal(sess.auth.pass, 'pw-123')
+        })
+
+        it('TLS8: requireTLS為true而伺服器未宣告STARTTLS但接受升級時, 加密後才登入並寄送', async function() {
+            caOri = tls.getCACertificates('default')
+            tls.setDefaultCACertificates([...caOri, cert.cert])
+            let { r, sess } = await send({ ...base, requireTLS: true }, { tls: cert, tlsHidden: true })
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.equal(sess.tls, true)
+            assert.strict.deepEqual(sess.cmds.map((c) => c.split(' ')[0]).filter((c) => c !== 'QUIT'), ['EHLO', 'STARTTLS', 'EHLO', 'AUTH', 'MAIL', 'RCPT', 'DATA'])
+            assert.strict.equal(sess.auth.pass, 'pw-123')
+        })
+
+        it('TLS9: requireTLS為true而伺服器收到STARTTLS即斷線時reject Error ECONNECTION, 帳密與信件皆未送出', async function() {
+            let { r, sessions, sess } = await send({ ...base, requireTLS: true }, { dropAt: 'starttls' })
+            assert.strict.ok(r.value instanceof Error)
+            assert.strict.equal(r.value.code, 'ECONNECTION')
+            assert.strict.equal(sessions.length, 1) //未另開連線重試
+            assert.strict.deepEqual(sess.cmds.map((c) => c.split(' ')[0]), ['EHLO', 'STARTTLS'])
+            assert.strict.equal(sess.auth, null)
+            assert.strict.equal(sess.data, null)
+        })
+
+        it('TLS7: srcPort為465時全程加密, requireTLS為true或false皆不影響寄送, 且不另送STARTTLS', async function() {
+            //465為全機單一之埠, 測試不占用: 攔截createTransport僅將port改為假伺服器之埠, 其餘選項(secure、requireTLS)原樣交給nodemailer
+            caOri = tls.getCACertificates('default')
+            tls.setDefaultCACertificates([...caOri, cert.cert])
+            for (let requireTLS of [true, false]) {
+                let srv = await startFakeSmtp({ tls: cert, implicitTls: true })
+                let createTransportOri = nodemailer.createTransport
+                let ports = []
+                nodemailer.createTransport = (o) => {
+                    ports.push(o.port)
+                    return createTransportOri({ ...o, port: srv.port })
+                }
+                let r
+                try {
+                    r = await settle(new WEmail({ ...base, srcHost: '127.0.0.1', srcPort: 465, requireTLS }))
+                }
+                finally {
+                    nodemailer.createTransport = createTransportOri
+                    await srv.close()
+                }
+                let sess = srv.sessions[0]
+                assert.strict.deepEqual(ports, [465], String(requireTLS))
+                assert.strict.equal(r.state, 'fulfilled', String(requireTLS))
+                assert.strict.equal(sess.tls, true, String(requireTLS))
+                assert.strict.equal(sess.cmds.includes('STARTTLS'), false, String(requireTLS))
+                assert.strict.equal(sess.auth.pass, 'pw-123', String(requireTLS))
+            }
         })
 
     })

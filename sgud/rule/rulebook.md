@@ -20,7 +20,7 @@
 
 | 站點 | 位置 | 判準 | 理由 |
 |---|---|---|---|
-| E1 | `getOpt` | 刻意不套 | `getOptReader` 對無效值改取預設,與契約(無效即 reject 固定字串)相反;本函數只把 `undefined`、`null` 視為未給 |
+| E1 | `getOpt` | 刻意不套 | `getOptReader` 之一般讀取對無效值改取預設,與契約(無效即 reject 固定字串)相反;本函數只把 `undefined`、`null` 視為未給.安全類之 `requireTLS` 不經 `getOpt`,以 `getOptReader` 之嚴格讀取 `rd.strict` 讀(R04) |
 | E2 | `toText` | 已套 `isenum` | 字串已先由 `isstr` 處理,其餘輸入行為相同(NaN、±Infinity、BigInt、Symbol、包裝物件皆為 null) |
 | E3 | `isSkip` | 刻意不套 | JSDoc 定義之略過規則(falsy 或空白字串),wsemi 無對應 |
 | E4 | `normEmail`、`hasNonAscii`、`hasUrlUnsafe` | 刻意不套 | `isEmail` 須先轉 punycode,前處理屬本套件 |
@@ -35,5 +35,37 @@
 
 ## R03 測試不外連
 
-- **規則**:`api-` 測試之假 SMTP 伺服器只綁定 `127.0.0.1`(自 8025 起循序找空埠),所有案之 `srcHost` 皆為 `127.0.0.1`;`unit-` 測試攔截 `nodemailer.createTransport` 以替身回應,不建立連線(含 `srcHost` 未給而取預設主機之案).新增測試不得連到外部主機.
+- **規則**:`api-` 測試之假 SMTP 伺服器只綁定 `127.0.0.1`(自 8025 起循序找空埠),所有案之 `srcHost` 皆為 `127.0.0.1`;`unit-` 測試攔截 `nodemailer.createTransport` 以替身回應,不建立連線(含 `srcHost` 未給而取預設主機之案).新增測試不得連到外部主機.測試須走連接埠 465 之路徑者(TLS7),不占用 465,攔截 `createTransport` 只把 `port` 改為假伺服器之埠,其餘選項原樣交給 nodemailer.
 - **盤點指令**:`git grep -n "srcHost" -- test/api-WEmail-smtp.test.mjs` 之值皆為 `127.0.0.1`;`git grep -n "createTransport" -- test/unit-WEmail-opt.test.mjs` 確認攔截仍在.
+
+## R04 要求加密連線(`requireTLS`)
+
+- **規則**:`requireTLS` 為安全類選項,預設 `false`(中間層不因安全性改預設,由使用端開啟),以 wsemi `getOptReader` 之 `rd.strict('requireTLS', false, isbol, 'a boolean')` 讀取;未給取預設,給了而非布林、讀取拋錯、opt 非一般物件者一律 reject 固定字串,**不得改用預設**(改用預設即以明文送出帳密).只認 opt 之自有屬性:只有 `get` 陷阱之 Proxy 讀不到而視為未給(其他欄位以 `get` 讀得到),README 與 JSDoc 載明須展開成一般物件.讀取器另給 `known`(`optKeys`,全部宣告之欄位名),`opt.debug` 為 `true` 時提示寫錯之欄位名;新增欄位時同步 `optKeys`.讀得之值原樣交給 nodemailer 之 `requireTLS`,不另給 `ignoreTLS`、`opportunisticTLS`.
+- **契約**:
+
+| `srcPort` | `requireTLS` | 伺服器 | 結果 |
+|---|---|---|---|
+| 465 | 皆同 | 連線即 TLS | 全程加密,不送 STARTTLS |
+| 其他 | `false` | 宣告 STARTTLS | 升級後登入寄送 |
+| 其他 | `false` | 未宣告 STARTTLS,或不支援 EHLO | 明文登入寄送(已知風險,README〈傳輸加密〉載明) |
+| 其他 | `true` | 宣告 STARTTLS | 升級後登入寄送 |
+| 其他 | `true` | 拒絕 STARTTLS(不論是否宣告) | reject Error `ETLS`,不送出 AUTH、MAIL、RCPT、DATA |
+| 其他 | `true` | 未宣告而接受 STARTTLS | 升級後登入寄送(nodemailer 不看宣告即送 STARTTLS;憑證照常檢核) |
+| 其他 | `true` | 收到 STARTTLS 即斷線 | reject Error `ECONNECTION`,不送出帳密 |
+| 其他 | `true` | 不支援 EHLO | reject Error `ECONNECTION`,不改用 HELO |
+| 其他 | 皆同 | 憑證未受信任 | reject Error `ESOCKET`,不送出帳密 |
+
+- **訊息**(字串,不含傳入之值):`invalid opt.requireTLS: must be a boolean`、`invalid opt: must be a readable object`.讀取位置在其他欄位檢核之後、`createTransport` 之前:其他欄位之訊息優先,且 `opt.debug`(讀取器建立時讀)晚於全部業務欄位.
+- **盤點指令**:`git grep -nE "requireTLS|ignoreTLS|opportunisticTLS|rejectUnauthorized" -- src`:非註解之站點只有讀取 1 處與交給 `createTransport` 1 處;`ignoreTLS`、`rejectUnauthorized` 只在註解.
+- **站點全集**:`src/WEmail.mjs` 之讀取與轉交各 1 處 ⇒ 已套.
+- **對應測試**:`test/unit-WEmail-opt.test.mjs` 之 RT1~RT10(無效值)、OP1~OP5(opt 本身)、OB2(讀取拋錯)、OB3(讀取一次與次序)、RT(預設與轉交)、TLS;DB1、DB2(未宣告欄位之提示、`optKeys` 與 JSDoc 相同);`test/api-WEmail-smtp.test.mjs` 之 TLS1~TLS9(假 SMTP 逐列驗上表).
+- **破壞性變更**:opt 為類別實例或以 `Object.create` 繼承設定者,原照常寄送,改為 reject(README〈Breaking changes〉).
+
+## R05 回傳值為 `{ response, accepted, rejected }`
+
+- **規則**:寄送成功 resolve 一般物件,恰三鍵:`response`(郵件伺服器回應字串)、`accepted`、`rejected`(收下與拒收之收件人 email 字串陣列,含副本與密件副本,取自 nodemailer 之同名欄位).nodemailer 之其他欄位(`envelope`、`messageId`、`rejectedErrors` 等)不回傳.
+- **部分收件人被拒收仍 resolve**:其餘收件人已寄出,改為 reject 會使呼叫端重寄而重複寄達;全部被拒收才 reject(`EENVELOPE`).
+- **位址為實際寄送之值**:網域轉為小寫與 punycode,重複者併為一筆,故不一定與輸入之字串相同.
+- **站點全集**:`src/WEmail.mjs` 之 `sendMail` 回呼 1 處 ⇒ 已套.
+- **對應測試**:`api-WEmail-smtp` 之 A01、B02、B03、B03b;`unit-WEmail-opt` 之正向對照(只回傳三鍵).
+- **破壞性變更**:原 resolve 回應字串(README〈Breaking changes〉).

@@ -12,9 +12,12 @@ import tls from 'tls'
  * @param {Number} [opt.portEnd=8999] 輸入結束連接埠，預設8999
  * @param {String} [opt.auth='accept'] 輸入AUTH行為，'accept'為接受，'reject'為回覆535，'none'為不宣告AUTH，'xoauth2only'為僅宣告XOAUTH2，未宣告之機制一律回覆504，預設'accept'
  * @param {Object} [opt.tls=null] 輸入STARTTLS用之憑證物件{key, cert}，給予時宣告STARTTLS且於升級TLS前不宣告AUTH(同Gmail)，預設null
+ * @param {Boolean} [opt.tlsHidden=false] 輸入是否不宣告STARTTLS但仍接受升級，須一併給予tls，此時未升級前亦不宣告AUTH，預設false
+ * @param {Boolean} [opt.implicitTls=false] 輸入是否連線即以TLS加密(同連接埠465之服務)，須一併給予tls，此時不宣告STARTTLS，預設false
+ * @param {Boolean} [opt.ehloReject=false] 輸入是否以502拒絕EHLO(僅支援HELO之伺服器)，預設false
  * @param {Array} [opt.rcptReject=[]] 輸入以550拒收之收件地址(小寫)陣列，預設[]
  * @param {Boolean} [opt.dataReject=false] 輸入DATA結束後是否回覆554，預設false
- * @param {String} [opt.dropAt=''] 輸入伺服器端強制斷線時機，''為不斷線，'connect'為連線即斷，'mailfrom'為收到MAIL FROM即斷，'middata'為收到部分信件內容即斷，預設''
+ * @param {String} [opt.dropAt=''] 輸入伺服器端強制斷線時機，''為不斷線，'connect'為連線即斷，'starttls'為收到STARTTLS即斷，'mailfrom'為收到MAIL FROM即斷，'middata'為收到部分信件內容即斷，預設''
  * @returns {Promise} 回傳Promise，resolve回傳物件，含port(實際連接埠)、sessions(各連線紀錄陣列)、close(關閉函數)
  */
 async function startFakeSmtp(opt = {}) {
@@ -22,6 +25,9 @@ async function startFakeSmtp(opt = {}) {
     let portEnd = opt.portEnd || 8999
     let auth = opt.auth || 'accept'
     let optTls = opt.tls || null
+    let tlsHidden = opt.tlsHidden === true
+    let implicitTls = opt.implicitTls === true
+    let ehloReject = opt.ehloReject === true
     let rcptReject = opt.rcptReject || []
     let dataReject = opt.dataReject === true
     let dropAt = opt.dropAt || ''
@@ -98,6 +104,18 @@ async function startFakeSmtp(opt = {}) {
             }
         }
 
+        //useTls, 以TLSSocket接手連線, 其後之收送皆經加密
+        let useTls = () => {
+            let ts = new tls.TLSSocket(socket, { isServer: true, key: optTls.key, cert: optTls.cert })
+            ts.on('error', () => {})
+            ts.on('secure', () => {
+                sess.tls = true
+            })
+            ts.on('data', onData)
+            sock = ts
+            buf = ''
+        }
+
         let onLine = (line) => {
 
             //信件內容
@@ -144,9 +162,12 @@ async function startFakeSmtp(opt = {}) {
             let cmd = text.split(' ')[0].toUpperCase()
             let arg = text.slice(cmd.length).trim()
 
-            if (cmd === 'EHLO') {
+            if (cmd === 'EHLO' && ehloReject) {
+                send('502 5.5.1 Command not implemented')
+            }
+            else if (cmd === 'EHLO') {
                 let ext = ['8BITMIME', 'SMTPUTF8']
-                if (optTls && !sess.tls) {
+                if (optTls && !sess.tls && !tlsHidden) {
                     ext.push('STARTTLS')
                 }
                 let mechs = advertised()
@@ -162,20 +183,17 @@ async function startFakeSmtp(opt = {}) {
                 send('250 localhost')
             }
             else if (cmd === 'STARTTLS') {
+                if (dropAt === 'starttls') {
+                    socket.destroy()
+                    return
+                }
                 if (!optTls || sess.tls) {
                     send('503 5.5.1 STARTTLS not available')
                     return
                 }
                 send('220 2.0.0 Ready to start TLS')
                 socket.removeAllListeners('data')
-                let ts = new tls.TLSSocket(socket, { isServer: true, key: optTls.key, cert: optTls.cert })
-                ts.on('error', () => {})
-                ts.on('secure', () => {
-                    sess.tls = true
-                })
-                ts.on('data', onData)
-                sock = ts
-                buf = ''
+                useTls()
             }
             else if (cmd === 'AUTH') {
                 let [mech, init] = arg.split(/\s+/)
@@ -260,7 +278,12 @@ async function startFakeSmtp(opt = {}) {
             }
         }
 
-        socket.on('data', onData)
+        if (implicitTls) {
+            useTls()
+        }
+        else {
+            socket.on('data', onData)
+        }
         send('220 localhost ESMTP fakeSmtp')
     }
 

@@ -1,3 +1,4 @@
+import fs from 'fs'
 import assert from 'assert'
 import { Readable } from 'stream'
 import nodemailer from 'nodemailer'
@@ -52,7 +53,8 @@ describe('unit-WEmail-opt', function() {
             return {
                 sendMail: (mailOptions, cb) => {
                     call.mailOptions = mailOptions
-                    cb(null, { response: '250 stub response' })
+                    //同nodemailer回傳之欄位, 含WEmail不回傳者(rejectedErrors、envelope、messageId)
+                    cb(null, { response: '250 stub response', accepted: ['a@example.com'], rejected: ['b@example.com'], rejectedErrors: [new Error('stub')], envelope: {}, messageId: '<stub>' })
                 },
             }
         }
@@ -64,7 +66,7 @@ describe('unit-WEmail-opt', function() {
     it('正向對照: 合法輸入時建立1個transport並resolve其回應', async function() {
         //攔截若未生效, 下方「不建立連線」之斷言將恆真, 故先確認攔截生效
         let r = await settle(base)
-        assert.strict.deepEqual(r, { state: 'fulfilled', value: '250 stub response' }) //spec: resolve回傳郵件伺服器回應字串
+        assert.strict.deepEqual(r, { state: 'fulfilled', value: { response: '250 stub response', accepted: ['a@example.com'], rejected: ['b@example.com'] } }) //spec: resolve回傳物件{ response, accepted, rejected }
         assert.strict.equal(calls.length, 1)
     })
 
@@ -165,6 +167,24 @@ describe('unit-WEmail-opt', function() {
             ['T7', 'toEmails為空白字串', { ...base, toEmails: '   ' }, 'no recipients'],
             ['T16', 'toEmails為false', { ...base, toEmails: false }, 'no recipients'],
             ['T17', 'toEmails陣列元素皆略過', { ...base, toEmails: [null, '', ' ', false, 0] }, 'no recipients'],
+            //spec: requireTLS給了而非布林即拒絕, 不改用預設(false會以明文送出帳密), 訊息為固定文字
+            ['RT1', 'requireTLS為字串true', { ...base, requireTLS: 'true' }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT2', 'requireTLS為字串false', { ...base, requireTLS: 'false' }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT3', 'requireTLS為1', { ...base, requireTLS: 1 }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT4', 'requireTLS為0', { ...base, requireTLS: 0 }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT5', 'requireTLS為空字串', { ...base, requireTLS: '' }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT6', 'requireTLS為NaN', { ...base, requireTLS: NaN }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT7', 'requireTLS為空物件', { ...base, requireTLS: {} }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT8', 'requireTLS為陣列', { ...base, requireTLS: [true] }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT9', 'requireTLS為布林之包裝物件', { ...base, requireTLS: Object(true) }, 'invalid opt.requireTLS: must be a boolean'],
+            ['RT10', 'requireTLS無效且srcPort為465', { ...base, srcPort: 465, requireTLS: 'true' }, 'invalid opt.requireTLS: must be a boolean'],
+            //spec: 其他欄位皆合規而opt非一般物件時拒絕, 避免繼承而來之requireTLS被忽略
+            ['OP1', 'opt以Object.create繼承設定(含requireTLS)', Object.create({ ...base, requireTLS: true }), 'invalid opt: must be a readable object'],
+            ['OP2', 'opt為類別實例', Object.assign(new (class Setting {})(), base), 'invalid opt: must be a readable object'],
+            //spec: 該訊息僅於其他欄位皆合規時出現, 故非物件之opt仍先得srcEmail之訊息
+            ['OP3', 'opt為null', null, 'srcEmail is not email'],
+            ['OP4', 'opt為陣列', [], 'srcEmail is not email'],
+            ['OP5', 'opt為字串', 'abc', 'srcEmail is not email'],
         ]
 
         for (let [id, desc, opt, msg] of cases) {
@@ -180,7 +200,7 @@ describe('unit-WEmail-opt', function() {
     describe('異常值: 不同步拋出', function() {
 
         //R-never-throw: 各欄位給予Symbol、null-prototype物件、BigInt或函式時, 皆reject錯誤訊息字串
-        let keys = ['srcName', 'srcEmail', 'srcPW', 'srcHost', 'srcPort', 'emTitle', 'emContent', 'toEmails', 'toEmailsCC', 'toEmailsBCC', 'emAttachments']
+        let keys = ['srcName', 'srcEmail', 'srcPW', 'srcHost', 'srcPort', 'requireTLS', 'emTitle', 'emContent', 'toEmails', 'toEmailsCC', 'toEmailsBCC', 'emAttachments']
         let values = [
             ['Symbol', Symbol('s')],
             ['null-prototype物件', Object.create(null)],
@@ -235,6 +255,54 @@ describe('unit-WEmail-opt', function() {
             assert.strict.ok(r.value instanceof Error) //spec: 輸入檢核以外之錯誤為Error物件
             assert.strict.equal(r.value.message, 'getter boom')
             assert.strict.equal(calls.length, 0)
+        })
+
+        it('OB2: requireTLS之getter拋錯時reject固定訊息, 不改用預設', async function() {
+            let opt = { ...base }
+            Object.defineProperty(opt, 'requireTLS', {
+                get() {
+                    throw new Error('getter boom')
+                },
+            })
+            let r = await settle(opt)
+            assert.strict.deepEqual(r, { state: 'rejected', value: 'invalid opt.requireTLS: must be a boolean' }) //spec: 讀取該欄位時拋錯者同給了而非布林
+            assert.strict.equal(calls.length, 0)
+        })
+
+        it('OB3: requireTLS只讀取一次, 且opt.debug晚於各欄位讀取', async function() {
+            //檢測之值即使用之值(每次讀取可能不同), 診斷用之debug不得先於業務欄位讀取
+            let names = []
+            let opt = { ...base }
+            for (let key of ['toEmailsBCC', 'requireTLS', 'debug']) {
+                Object.defineProperty(opt, key, {
+                    get() {
+                        names.push(key)
+                        return key === 'requireTLS' ? names.filter((v) => v === key).length === 1 : undefined
+                    },
+                })
+            }
+            let r = await settle(opt)
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.deepEqual(names, ['toEmailsBCC', 'requireTLS', 'debug'])
+            assert.strict.equal(calls[0].transportOptions.requireTLS, true)
+        })
+
+        it('DB1: debug為true時提示未宣告之欄位名而不含其值, 已宣告之欄位皆不提示, 寄送照常; debug未給者不提示', async function() {
+            let msgs = []
+            let funLog = (msg) => msgs.push(msg)
+            let all = { ...base, srcHost: '127.0.0.1', srcPort: 25, requireTLS: false, toEmailsCC: null, toEmailsBCC: null, emAttachments: null }
+            await settle({ ...all, requireTls: true, funLog })
+            assert.strict.deepEqual(msgs, [])
+            let r = await settle({ ...all, requireTls: 'zzMARKzz', debug: true, funLog })
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.deepEqual(msgs, ['[w-email WEmail] invalid opt.requireTls: unknown option, ignored'])
+        })
+
+        it('DB2: 程式宣告之欄位名與JSDoc之opt欄位相同', function() {
+            let s = fs.readFileSync(new URL('../src/WEmail.mjs', import.meta.url), 'utf8')
+            let keys = s.match(/let optKeys = \[([^\]]*)\]/)[1].match(/\w+/g)
+            let docs = [...s.matchAll(/@param \{[^}]+\} \[?opt\.(\w+)/g)].map((m) => m[1])
+            assert.strict.deepEqual([...keys, 'debug', 'funLog'].sort(), docs.sort())
         })
 
     })
@@ -305,11 +373,31 @@ describe('unit-WEmail-opt', function() {
         it('TLS: 不停用憑證驗證與STARTTLS', async function() {
             //spec: 465使用SSL/TLS, 其他連接埠於伺服器支援時使用STARTTLS; 不得以tls.rejectUnauthorized:false或ignoreTLS停用
             for (let srcPort of [465, 587]) {
-                calls = []
-                await settle({ ...base, srcPort })
-                let t = calls[0].transportOptions
-                assert.strict.equal(t.tls === undefined || t.tls.rejectUnauthorized !== false, true)
-                assert.strict.notEqual(t.ignoreTLS, true)
+                for (let requireTLS of [undefined, true]) {
+                    calls = []
+                    await settle({ ...base, srcPort, requireTLS })
+                    let t = calls[0].transportOptions
+                    assert.strict.equal(t.tls === undefined || t.tls.rejectUnauthorized !== false, true)
+                    assert.strict.notEqual(t.ignoreTLS, true)
+                }
+            }
+        })
+
+        it('RT: requireTLS未給定或null時為false, 給予布林時原樣交給nodemailer, 不影響secure', async function() {
+            let exps = [
+                [undefined, false],
+                [null, false],
+                [false, false],
+                [true, true],
+            ]
+            for (let srcPort of [465, 587]) {
+                for (let [requireTLS, exp] of exps) {
+                    calls = []
+                    let r = await settle({ ...base, srcPort, requireTLS })
+                    assert.strict.equal(r.state, 'fulfilled')
+                    assert.strict.equal(calls[0].transportOptions.requireTLS, exp) //spec: 預設false
+                    assert.strict.equal(calls[0].transportOptions.secure, srcPort === 465)
+                }
             }
         })
 
