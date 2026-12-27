@@ -1,15 +1,15 @@
 {
   "name": "w-email",
-  "version": "1.1.82",
+  "version": "1.1.83",
   "description": "以nodemailer寄送電子郵件之工具",
   "main": "dist/w-email.umd.js",
   "dependencies": {
     "nodemailer": "^10.6.7",
-    "wsemi": "^1.9.128"
+    "wsemi": "^1.9.129"
   },
   "devDependencies": {
     "mailparser": "^3.15.5",
-    "w-package-tools": "^1.1.43"
+    "w-package-tools": "^1.1.45"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
