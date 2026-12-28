@@ -20,3 +20,14 @@
 - **nodemailer 10.6.7 於 `sendMail` 完成後直接關閉連線,不送 QUIT**(明文與 TLS 各 5 次皆未收到),指令序列之斷言不得要求有 QUIT.
 - **`accepted`、`rejected` 不等於輸入之字串**:nodemailer 將網域轉小寫與 punycode 並合併重複者,呼叫端要對回原輸入須自行正規化.
 - **以 `module.registerHooks` 於載入時替換單一原始檔**可在不改動套件工作樹、不複製 `node_modules` 之下跑修前版與變異,裸名匯入仍自套件根解析;同一預載檔另擋下連往 `127.0.0.1` 以外之連線,避免變異退回預設之外部郵件主機.
+
+## 2026-12-29 呼叫當下取副本、附件來源檢核(em1757)
+
+- **nodemailer 10.6.7 只在 `sendMail` 當下淺複製附件物件**(`copyOwnKeys`:自有可列舉鍵,略過 `__proto__`):呼叫後改 `content`、`path`、`filename` 之參照、刪鍵、加鍵皆無影響;會影響的是內層——Buffer 之位元組、`raw` 內容物件之鍵、`httpHeaders`、`headers` 內 `{ prepared, value }` 之 `value`.以替身攔截 `createTransport` 測試時,前一類也會「重現」,因替身保存的是參照;**此類主張須以真正之 nodemailer 加本機假 SMTP 判定**.
+- **`headers` 只淺複製不夠**:其值可為物件或物件陣列,以 wsemi 之 `cloneData` 深複製(首版自寫遞迴複製,查 wsemi 後改用).
+- **含 `SecureContext` 之 `tls` 不可深複製**:`cloneData`(與 lodash 之 `cloneDeep`)會依原型建立實例之複本,內部之原生握柄亦被複製成空殼,以之建立 TLS 連線時 node 行程直接崩潰(無例外可接).深複製外部物件前,先確認其值不含握有原生資源之實例.
+- **nodemailer 之附件來源次序為 `raw`、`path`、`href`、`content`,取第一個 truthy 者**,失敗不改用下一項,且失敗發生在登入之後(`ESTREAM`).`path` 為 http(s) 者轉為下載,`path` 或 `href` 為 `data:` 者解碼;`raw` 內容物件之 `path` 則只當本機檔案.
+- **wsemi 之 `isHttpUrl` 拒收任何位置含空白之網址**,而 nodemailer 可下載路徑含空白者(`new URL` 會編碼).兩者判準不同時,檢核應與實際使用者(nodemailer)相同,否則會拒絕原本寄得出去之輸入.
+- **讀取器(`getOptReader`)之 `debug` 提示於建立時送出**,而規格要求 `debug` 晚於業務欄位讀取;兩者並存之作法是先把業務欄位全部讀出、再建讀取器、最後才檢核.讀取拋錯須留到輪到該欄時才拋,否則檢核次序會變.
+- **逐位元組對拍整封信**:固定 `Math.random`、`crypto.randomBytes`、`crypto.randomUUID` 與 `Date`,以 `streamTransport` 或假 SMTP 收下整封信後比雜湊;另以隨機字串對拍只改寫過之掃描函數.對拍案須含「應被新拒絕」之類(如 `href` 為 ftp),否則放寬檢核之植入驗不出來(首版即漏).
+- **「不展開字串」以攔截 `String.prototype[Symbol.iterator]` 計數驗證**,不必量測記憶體.

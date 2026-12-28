@@ -1,3 +1,4 @@
+import path from 'path'
 import nodemailer from 'nodemailer'
 import get from 'lodash-es/get.js'
 import genPm from 'wsemi/src/genPm.mjs'
@@ -10,20 +11,36 @@ import isbol from 'wsemi/src/isbol.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isEmail from 'wsemi/src/isEmail.mjs'
+import cloneData from 'wsemi/src/cloneData.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
-//optKeys, 宣告之欄位名, 供opt.debug為true時提示未宣告者(例如requireTLS誤寫為requireTls即以明文連線而無從得知)
-let optKeys = ['srcName', 'srcEmail', 'srcPW', 'srcHost', 'srcPort', 'requireTLS', 'emTitle', 'emContent', 'toEmails', 'toEmailsCC', 'toEmailsBCC', 'emAttachments']
+//optKeys, 宣告之欄位名(依檢核之次序), 供opt.debug為true時提示未宣告者(例如requireTLS誤寫為requireTls即以明文連線而無從得知)
+let optKeys = ['srcEmail', 'srcName', 'srcPW', 'srcHost', 'srcPort', 'emTitle', 'emContent', 'emAttachments', 'toEmails', 'toEmailsCC', 'toEmailsBCC', 'requireTLS']
 
 
-//getOpt, 取opt欄位值, undefined與null皆視為未給定而回傳預設值
-function getOpt(opt, key, def) {
-    let v = get(opt, key)
-    if (v === undefined || v === null) {
-        return def
+//readFields, 依序讀取opt之業務欄位各一次(requireTLS除外, 由getOptReader嚴格讀取), 回傳取值函數field(key, def): undefined與null皆視為未給定而回傳def;
+//讀取拋錯者記下, 輪到該欄檢核時才拋出, 使檢核之次序不因先行讀取而改變
+function readFields(opt) {
+    let m = {}
+    for (let key of optKeys) {
+        if (key === 'requireTLS') {
+            continue
+        }
+        try {
+            m[key] = { v: get(opt, key) }
+        }
+        catch (err) {
+            m[key] = { thrown: true, err }
+        }
     }
-    return v
+    return (key, def) => {
+        let { v, thrown, err } = m[key]
+        if (thrown) {
+            throw err
+        }
+        return v === undefined || v === null ? def : v
+    }
 }
 
 
@@ -39,26 +56,38 @@ function toText(v) {
 }
 
 
-//isSkip, 陣列元素為falsy或空白字串者視為未給定而略過
+//isNone, 收件人與附件欄位視為沒有之值: undefined、null、false、0、空字串; NaN與0n等其餘falsy不屬之(多為計算錯誤之結果, 須拒絕而不可當成沒有)
+function isNone(v) {
+    return v === undefined || v === null || v === false || v === 0 || v === ''
+}
+
+
+//isSkip, 陣列元素為視為沒有之值或空白字串者略過
 function isSkip(v) {
-    return !v || (isstr(v) && v.trim() === '')
+    return isNone(v) || (isstr(v) && v.trim() === '')
 }
 
 
-//hasNonAscii, 字串是否含非ASCII字元
+//hasNonAscii, 字串是否含非ASCII字元(逐字元掃描, 不展開成陣列)
 function hasNonAscii(s) {
-    return [...s].some((c) => {
-        return c.charCodeAt(0) > 0x7f
-    })
+    for (let i = 0; i < s.length; i++) {
+        if (s.charCodeAt(i) > 0x7f) {
+            return true
+        }
+    }
+    return false
 }
 
 
-//hasUrlUnsafe, 字串是否含URL剖析器會截斷或改寫網域之字元(控制字元、空白、DEL與/\?#%:@[])
+//hasUrlUnsafe, 字串是否含URL剖析器會截斷或改寫網域之字元(控制字元、空白、DEL與/\?#%:@[]; 逐字元掃描, 不展開成陣列)
 function hasUrlUnsafe(s) {
-    return [...s].some((c) => {
-        let code = c.charCodeAt(0)
-        return code <= 0x20 || code === 0x7f || '/\\?#%:@[]'.includes(c)
-    })
+    for (let i = 0; i < s.length; i++) {
+        let code = s.charCodeAt(i)
+        if (code <= 0x20 || code === 0x7f || '/\\?#%:@[]'.includes(s[i])) {
+            return true
+        }
+    }
+    return false
 }
 
 
@@ -94,10 +123,9 @@ function normEmail(v) {
 }
 
 
-//normEmails, 收件人欄位正規化: 可為email字串或其陣列, falsy視為無收件人, 陣列元素為falsy或空白字串者略過
-function normEmails(opt, key) {
-    let v = get(opt, key)
-    if (!v) {
+//normEmails, 收件人欄位正規化: 可為email字串或其陣列, isNone者為無收件人, 陣列元素為isSkip者略過; 每個元素只讀一次
+function normEmails(v, key) {
+    if (isNone(v)) {
         return { emails: [] }
     }
     let isArr = isarr(v)
@@ -109,10 +137,11 @@ function normEmails(opt, key) {
     }
     let emails = []
     for (let i = 0; i < v.length; i++) {
-        if (isSkip(v[i])) {
+        let e = v[i]
+        if (isSkip(e)) {
             continue
         }
-        let email = normEmail(v[i])
+        let email = normEmail(e)
         if (email === null) {
             return { err: isArr ? `${key}[${i}] is not email` : `${key} is not email` }
         }
@@ -122,33 +151,128 @@ function normEmails(opt, key) {
 }
 
 
-//isAttachment, 附件物件須具nodemailer之內容來源raw、path、href或content其一, 且filename若給定須為字串或false
-function isAttachment(a) {
-    if (!isobj(a)) {
-        return false
-    }
-    let fn = a.filename
-    if (fn !== undefined && fn !== null && fn !== false && !isstr(fn)) {
-        return false
-    }
-    if (a.raw) {
-        return true
-    }
-    if (isestr(a.path)) {
-        return true
-    }
-    if (isestr(a.href)) {
-        return true
-    }
-    let c = a.content
-    return isstr(c) || Buffer.isBuffer(c) || (!!c && isfun(c.pipe))
+//isPath, 附件之path: 非空白字串
+function isPath(v) {
+    return isstr(v) && isestr(v.trim())
 }
 
 
-//normAttachments, 附件正規化: 可為附件物件或其陣列, falsy視為無附件, 陣列元素為falsy或空白字串者略過
-function normAttachments(opt) {
-    let v = get(opt, 'emAttachments')
-    if (!v) {
+//toAbsPath, 附件path之快照: 本機之相對路徑於呼叫當下解析為絕對路徑, 使呼叫後改變工作目錄不影響已交出之信件; http、https與data網址原樣(判定同nodemailer)
+function toAbsPath(v) {
+    return /^(?:https?:\/\/|data:)/i.test(v) ? v : path.resolve(v)
+}
+
+
+//isHref, 附件之href: http或https網址. 依URL剖析後之協定判定, 同nodemailer下載時之判定: 前後空白與路徑內之空白照收, 故不用wsemi之isHttpUrl(一律拒收含空白者)
+function isHref(v) {
+    if (!isstr(v)) {
+        return false
+    }
+    try {
+        return ['http:', 'https:'].includes(new URL(v).protocol)
+    }
+    catch (err) {
+        return false
+    }
+}
+
+
+//copyKeys, 取物件之自有可列舉屬性(每鍵只讀一次, 所取之鍵同nodemailer)之副本, 各值經fun(key, value)轉換
+function copyKeys(v, fun) {
+    let r = {}
+    for (let k of Object.keys(v)) {
+        if (k !== '__proto__') { //以此鍵賦值會改寫副本之原型而非新增欄位
+            r[k] = fun(k, v[k])
+        }
+    }
+    return r
+}
+
+
+//snapSetting, 附件設定欄位之快照, 其他欄位原樣回傳: headers與httpHeaders為純資料故深複製(headers之值可為物件或物件陣列);
+//tls只複製其鍵與陣列, 不可深複製: 可含secureContext等握有原生資源之實例, 其複本於連線時會使行程崩潰
+function snapSetting(k, v) {
+    if (k === 'headers' || k === 'httpHeaders') {
+        return cloneData(v)
+    }
+    if (k === 'tls' && isobj(v)) {
+        return copyKeys(v, (_, t) => isarr(t) ? [...t] : t)
+    }
+    return v
+}
+
+
+//snapRaw, 附件raw之快照: 非空字串與可讀串流原樣, 非空之位元組檢視(Buffer、TypedArray、DataView)取位元組副本, 內容物件取nodemailer所讀之四個欄位(href有給者優先於path); 不合規回傳null
+function snapRaw(v) {
+    if (isestr(v)) {
+        return v
+    }
+    if (ArrayBuffer.isView(v)) {
+        let bs = Buffer.from(v.buffer, v.byteOffset, v.byteLength)
+        if (bs.length === 0) {
+            return null
+        }
+        return Buffer.from(bs)
+    }
+    if (isfun(v.pipe)) {
+        return v
+    }
+    if (!isobj(v)) {
+        return null
+    }
+    let r = {
+        path: v.path,
+        href: v.href,
+        httpHeaders: snapSetting('httpHeaders', v.httpHeaders),
+        tls: snapSetting('tls', v.tls),
+    }
+    if (r.href) {
+        return isHref(r.href) ? r : null
+    }
+    if (!isPath(r.path)) {
+        return null
+    }
+    r.path = toAbsPath(r.path)
+    return r
+}
+
+
+//snapAttachment, 附件物件之快照, 檢核與寄送皆用此副本, 使呼叫後之改動不影響已交出之信件: 內容來源依nodemailer之次序raw、path、href、content取第一個有給者檢核, filename若給定須為字串或false; 不合規回傳null
+function snapAttachment(v) {
+    if (!isobj(v)) {
+        return null
+    }
+    let a = copyKeys(v, snapSetting)
+    let fn = a.filename
+    if (fn !== undefined && fn !== null && fn !== false && !isstr(fn)) {
+        return null
+    }
+    if (a.raw) {
+        a.raw = snapRaw(a.raw)
+        return a.raw === null ? null : a
+    }
+    if (a.path) {
+        if (!isPath(a.path)) {
+            return null
+        }
+        a.path = toAbsPath(a.path)
+        return a
+    }
+    if (a.href) {
+        return isHref(a.href) ? a : null
+    }
+    let c = a.content
+    if (Buffer.isBuffer(c)) {
+        a.content = Buffer.from(c)
+        return a
+    }
+    return isstr(c) || (!!c && isfun(c.pipe)) ? a : null
+}
+
+
+//normAttachments, 附件正規化: 可為附件物件或其陣列, isNone者為無附件, 陣列元素為isSkip者略過; 每個元素只讀一次, 回傳各附件之快照
+function normAttachments(v) {
+    if (isNone(v)) {
         return { atts: [] }
     }
     let isArr = isarr(v)
@@ -160,13 +284,15 @@ function normAttachments(opt) {
     }
     let atts = []
     for (let i = 0; i < v.length; i++) {
-        if (isSkip(v[i])) {
+        let e = v[i]
+        if (isSkip(e)) {
             continue
         }
-        if (!isAttachment(v[i])) {
+        let a = snapAttachment(e)
+        if (a === null) {
             return { err: isArr ? `emAttachments[${i}] is not valid attachment` : 'emAttachments is not valid attachment' }
         }
-        atts.push(v[i])
+        atts.push(a)
     }
     return { atts }
 }
@@ -176,6 +302,8 @@ function normAttachments(opt) {
  * 寄送email
  *
  * opt各欄位給予undefined或null時皆視為未給定而使用預設值；欄位型別或值不合規時，不連線即reject錯誤訊息字串(見下方「錯誤訊息」)。
+ *
+ * 各欄位於呼叫當下讀取一次並取副本(含附件物件、附件內之Buffer與emContent之Buffer)，呼叫後再改動傳入之物件或Buffer不影響該封信；例外為可讀串流與附件tls內之物件及Buffer不複製、附件path所指之檔案與網址於寄送時才讀取。
  *
  * **email檢核規則**(srcEmail，以及toEmails、toEmailsCC、toEmailsBCC之每一筆皆適用)：
  * 1. 須為字串，先去除前後空白。
@@ -188,12 +316,19 @@ function normAttachments(opt) {
  *
  * **收件人規則**(toEmails、toEmailsCC、toEmailsBCC)：
  * - 可為一個email字串(僅一位收件人)或email字串陣列，多位收件人須以陣列給予。
- * - 給予null、undefined、false、0或空字串時，視為該欄無收件人；陣列內為falsy或空白字串之元素略過。
+ * - 給予null、undefined、false、0或空字串時，視為該欄無收件人；陣列內為上列各值或空白字串之元素略過。NaN、0n等其他值不合規。
  * - 三欄合計至少須有一位收件人。密件副本(toEmailsBCC)不出現於信件標頭。
  *
  * **附件規則**(emAttachments)：
- * - 可為附件物件或附件物件陣列；給予null、undefined、false、0或空字串時視為無附件，陣列內為falsy或空白字串之元素略過。
- * - 每個附件物件須具下列內容來源之一：`raw`(非空)、`path`(非空字串，本機路徑或網址)、`href`(非空字串網址)、`content`(字串、Buffer或可讀串流)；`filename`若給予須為字串，或給予false表示不帶檔名。
+ * - 可為附件物件或附件物件陣列；給予null、undefined、false、0或空字串時視為無附件，陣列內為上列各值或空白字串之元素略過。NaN、0n等其他值不合規。
+ * - 只採附件物件之自有可列舉欄位(繼承而來者不採計)，nodemailer之其他附件欄位(如cid、contentType、encoding、headers)可一併給予。
+ * - 每個附件物件須具下列內容來源之一，同時給予數種時依此次序採第一個非falsy者並只檢核該項：
+ *    - `raw`：已組好之MIME段落，可為非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流，或內容物件`{ path }`、`{ href }`(規則同下，兩者皆給時採href；此時path為http或https網址者不會下載，須改用href)。
+ *    - `path`：非空白字串，可為本機路徑(相對路徑以呼叫當下之工作目錄為準)、http或https網址、data網址。
+ *    - `href`：http或https網址字串；data網址請改以path給予。
+ *    - `content`：字串(可為空字串)、Buffer或可讀串流。
+ * - `filename`若給予須為字串，或給予false表示不帶檔名。
+ * - 可讀串流只能讀取一次：寄送多封信時，每封須各給新的串流；內容要重複使用者改給Buffer或path。
  * - path與href會讀取本機檔案或連線下載，不可直接採用不可信任之輸入。
  *
  * **傳輸加密**(srcPort、requireTLS)：
@@ -228,7 +363,7 @@ function normAttachments(opt) {
  * @param {String|Array} [opt.toEmailsCC=[]] 輸入副本收件人email字串或陣列，規則同toEmails，預設[]
  * @param {String|Array} [opt.toEmailsBCC=[]] 輸入密件副本收件人email字串或陣列，規則同toEmails，預設[]
  * @param {Object|Array} [opt.emAttachments=[]] 輸入附件物件或陣列，須符合附件規則，預設[]
- * @param {Boolean} [opt.debug=false] 輸入是否提示未宣告之欄位布林值，須恰為true才生效，只列欄位名不列其值，每個欄位名於每個行程只提示一次，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否提示未宣告之欄位布林值，須恰為true才生效，於各欄位檢核之前提示(檢核失敗而reject時亦已提示)，只列欄位名不列其值，每個欄位名於每個行程只提示一次，預設false
  * @param {Function} [opt.funLog=null] 輸入debug為true時接收提示字串之函數，預設null代表以console.warn輸出
  * @returns {Promise} 回傳Promise，resolve回傳物件{ response, accepted, rejected }，response為郵件伺服器回應字串，accepted與rejected為郵件伺服器收下與拒收之收件人email字串陣列(含副本與密件副本，為實際寄送之位址：網域轉為小寫與punycode，重複者併為一筆；收下不代表已送達信箱)，部分收件人被拒收時仍為resolve，須由rejected得知，全部收件人皆被拒收時reject(code為'EENVELOPE')；reject回傳錯誤，輸入檢核失敗時為錯誤訊息字串，其餘為Error物件(通常帶code，伺服器回應之錯誤另帶responseCode)；toEmails、toEmailsCC、toEmailsBCC合計至少須有一位收件人；郵件伺服器無回應時依nodemailer預設逾時(連線2分鐘、招呼30秒、閒置10分鐘)後reject
  * @example
@@ -272,27 +407,33 @@ function WEmail(opt = {}) {
 
     try {
 
+        //field, 各業務欄位之取值函數, 須先於rd取得: 建立rd時即讀opt.debug, 而診斷用之欄位不得先於業務欄位讀取
+        let field = readFields(opt)
+
+        //rd, 選項讀取器, 於全部檢核之前建立, 使檢核失敗時亦已提示未宣告之欄位名; requireTLS於此時讀取
+        let rd = getOptReader('w-email WEmail', opt, { keys: ['requireTLS'], known: optKeys })
+
         //寄件人email信箱
-        let srcEmail = normEmail(get(opt, 'srcEmail'))
+        let srcEmail = normEmail(field('srcEmail'))
         if (srcEmail === null) {
             return fail('srcEmail is not email')
         }
 
         //寄件人顯示名稱, 換行字元轉為空白並去除前後空白
-        let srcName = toText(getOpt(opt, 'srcName', 'system by w-email'))
+        let srcName = toText(field('srcName', 'system by w-email'))
         if (srcName === null) {
             return fail('srcName is not string')
         }
         srcName = srcName.replace(/[\r\n]+/g, ' ').trim()
 
         //寄件人email密碼, 郵件伺服器未要求登入時可為空字串
-        let srcPW = toText(getOpt(opt, 'srcPW', ''))
+        let srcPW = toText(field('srcPW', ''))
         if (srcPW === null) {
             return fail('srcPW is not string')
         }
 
         //郵件伺服器位址
-        let srcHost = getOpt(opt, 'srcHost', 'smtp.gmail.com')
+        let srcHost = field('srcHost', 'smtp.gmail.com')
         if (!isstr(srcHost) || srcHost.trim() === '') {
             return fail('srcHost is not effective string')
         }
@@ -300,7 +441,7 @@ function WEmail(opt = {}) {
         //gmail外寄郵件 (SMTP) 伺服器
 
         //郵件伺服器連接埠, 可為正整數或其十進位字串(iseint不收0x10等進位前綴字串), 判定後取值為Number(v)
-        let srcPort = getOpt(opt, 'srcPort', 587)
+        let srcPort = field('srcPort', 587)
         if (!iseint(srcPort, { min: 1, max: 65535 })) {
             return fail('srcPort is not valid port')
         }
@@ -309,40 +450,38 @@ function WEmail(opt = {}) {
         //傳輸層安全性 (TLS)/STARTTLS 通訊埠：587
 
         //郵件名稱
-        let emTitle = toText(getOpt(opt, 'emTitle', ''))
+        let emTitle = toText(field('emTitle', ''))
         if (emTitle === null) {
             return fail('emTitle is not string')
         }
 
-        //郵件訊息, 可為字串、數字或Buffer
-        let emContent = getOpt(opt, 'emContent', '')
-        if (!Buffer.isBuffer(emContent)) {
-            emContent = toText(emContent)
-            if (emContent === null) {
-                return fail('emContent is not string')
-            }
+        //郵件訊息, 可為字串、數字或Buffer, Buffer取位元組副本使呼叫後之改動不影響信件
+        let emContent = field('emContent', '')
+        emContent = Buffer.isBuffer(emContent) ? Buffer.from(emContent) : toText(emContent)
+        if (emContent === null) {
+            return fail('emContent is not string')
         }
 
         //附件
-        let ra = normAttachments(opt)
+        let ra = normAttachments(field('emAttachments'))
         if (ra.err) {
             return fail(ra.err)
         }
 
         //收件人email
-        let rt = normEmails(opt, 'toEmails')
+        let rt = normEmails(field('toEmails'), 'toEmails')
         if (rt.err) {
             return fail(rt.err)
         }
 
         //副本收件人email
-        let rc = normEmails(opt, 'toEmailsCC')
+        let rc = normEmails(field('toEmailsCC'), 'toEmailsCC')
         if (rc.err) {
             return fail(rc.err)
         }
 
         //密件副本收件人email
-        let rb = normEmails(opt, 'toEmailsBCC')
+        let rb = normEmails(field('toEmailsBCC'), 'toEmailsBCC')
         if (rb.err) {
             return fail(rb.err)
         }
@@ -355,7 +494,7 @@ function WEmail(opt = {}) {
         //是否要求加密連線, 為安全類選項故嚴格讀取: 未給取預設false, 給了而非布林(或opt非一般物件、讀取拋錯)即拒絕, 不改用預設; 訊息為固定文字不含傳入之值
         let requireTLS = false
         try {
-            requireTLS = getOptReader('w-email WEmail', opt, { keys: ['requireTLS'], known: optKeys }).strict('requireTLS', false, isbol, 'a boolean')
+            requireTLS = rd.strict('requireTLS', false, isbol, 'a boolean')
         }
         catch (err) {
             return fail(err.message)

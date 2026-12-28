@@ -105,10 +105,38 @@ resolve回傳物件`{ response, accepted, rejected }`:
 - **建議給予`requireTLS: true`**:升級不成即reject,帳號、密碼與信件皆不送出.伺服器拒絕STARTTLS時錯誤之`code`為`'ETLS'`,伺服器不支援EHLO或收到STARTTLS即斷線時為`'ECONNECTION'`;未宣告而仍接受升級者,加密後照常寄送.
 - 只有郵件伺服器確實只提供明文連線(例如內部網路之轉信主機)時才維持`false`.
 - `requireTLS`給了而非布林(如`'true'`、`1`)即reject,不改用預設.
-- 欄位名寫錯(如`requireTls`)者視為未給,仍以明文連線;給予`debug: true`時以`console.warn`(或`opt.funLog`)提示未宣告之欄位名.
+- 欄位名寫錯(如`requireTls`)者視為未給,仍以明文連線;給予`debug: true`時以`console.warn`(或`opt.funLog`)提示未宣告之欄位名,檢核失敗而reject時亦有提示(例如`toEmails`誤寫為`toEmail`而得`'no recipients'`者).
 - `requireTLS`只認`opt`之自有屬性:以只有`get`陷阱之Proxy提供設定者讀不到,須先展開成一般物件.
 
+### 附件(emAttachments)
+
+給予一個附件物件或其陣列,每個附件須具下列內容來源之一;同時給予數種時依此次序採第一個非falsy者,並只檢核該項,不合規即不連線而reject:
+
+| 欄位 | 可給之值 |
+|---|---|
+| `raw` | 已組好之MIME段落:非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流,或內容物件`{ path }`、`{ href }`(http與https網址須以`href`給予) |
+| `path` | 非空白字串:本機路徑(相對路徑以呼叫當下之工作目錄為準)、http或https網址、data網址 |
+| `href` | http或https網址字串 |
+| `content` | 字串(可為空字串)、Buffer或可讀串流 |
+
+- `filename`為字串,或給予`false`表示不帶檔名;nodemailer之其他附件欄位(如`cid`、`contentType`、`encoding`、`headers`)可一併給予.只採附件物件之自有可列舉欄位,繼承而來者不採計.
+- **呼叫當下即取副本**:`WEmail(opt)`之後再改動`opt`、附件物件,或`emContent`與附件之Buffer,不影響該封信(附件`tls`內之物件與Buffer除外),故可重複使用同一物件或Buffer寄下一封.`path`之相對路徑於呼叫當下解析為絕對路徑,其後改變工作目錄不影響;所指之檔案與網址之內容於寄送時才讀取,寄送完成前不可改寫或刪除該檔.
+- **可讀串流只能讀取一次**,不取副本:寄送多封信時每封須各給新的串流,內容要重複使用者改給Buffer或`path`.
+- `path`與`href`會讀取本機檔案或連線下載,不可直接採用不可信任之輸入.
+
 ## Breaking changes
+
+晚於1.1.83。以下為呼叫端可觀察之改變與需配合事項：
+
+| 項目 | 原本 | 現在 | 安裝方須配合 |
+|---|---|---|---|
+| `toEmails`、`toEmailsCC`、`toEmailsBCC`、`emAttachments`給予`NaN`或`0n`（含作為陣列元素） | 視為沒有而略過，信件照常寄出而少了收件人或附件 | 不連線即reject，訊息同其他不合規之型別（如`'toEmailsCC is not string or array'`、`'emAttachments[0] is not valid attachment'`） | 表示沒有者給予`null`、`undefined`、`false`、`0`或空字串 |
+| 附件之`href`為`data:`網址 | 照常寄送 | 不連線即reject`'emAttachments is not valid attachment'` | 改以`path`給予同一`data:`網址 |
+| 附件之`raw`為空Buffer | 照常寄送，附件為空 | 同上 | 不需要該附件者移除，需要空附件者改給`content: ''` |
+| 附件之`content`為繼承而來或不可列舉之欄位 | 照常寄送，但附件為空 | 同上 | 改為附件物件自有之可列舉欄位，例如`{ filename: a.filename, content: a.content }` |
+| 附件之`raw`、`path`、`href`為無法讀取之值（如`raw: true`、空白字串、非http與https之`href`；另給`content`者亦同） | 連線後才reject Error物件（`code`為`'ESTREAM'`） | 同上，為固定字串而非Error物件 | 以`code`判斷此類錯誤者，改為亦判斷字串 |
+| 呼叫後（未等待完成）改寫`emContent`或附件之Buffer、附件之`headers`、`httpHeaders`、`tls`與`raw`內容物件 | 可能寄出改寫後之內容 | 寄出呼叫當下之內容 | 無；刻意於呼叫後才填入內容者，改為填妥後再呼叫 |
+| `opt.debug`為`true`時之未宣告欄位提示 | 各欄位皆合規時才提示 | 於檢核之前提示，檢核失敗時亦有 | 無 |
 
 晚於1.1.80。以下為呼叫端可觀察之改變與需配合事項：
 

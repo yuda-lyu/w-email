@@ -1,6 +1,6 @@
 {
   "name": "w-email",
-  "version": "1.1.83",
+  "version": "1.1.84",
   "description": "以nodemailer寄送電子郵件之工具",
   "main": "dist/w-email.umd.js",
   "dependencies": {
@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "mailparser": "^3.15.5",
-    "w-package-tools": "^1.1.45"
+    "w-package-tools": "^1.1.46"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

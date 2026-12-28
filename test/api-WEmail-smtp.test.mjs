@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import http from 'http'
 import tls from 'tls'
 import crypto from 'crypto'
 import nodemailer from 'nodemailer'
@@ -47,12 +48,14 @@ let base = {
 }
 
 
-//send, 啟動假SMTP並以WEmail寄送, 回傳結果、各連線紀錄、含信件之連線與解析後信件
-async function send(opt, srvOpt = {}) {
+//send, 啟動假SMTP並以WEmail寄送, 回傳結果、各連線紀錄、含信件之連線與解析後信件; after為呼叫後(不等待寄送)立即執行之函數
+async function send(opt, srvOpt = {}, after = () => {}) {
     let srv = await startFakeSmtp(srvOpt)
     let r
     try {
-        r = await settle(new WEmail({ srcHost: '127.0.0.1', srcPort: srv.port, ...opt }))
+        let p = settle(new WEmail({ srcHost: '127.0.0.1', srcPort: srv.port, ...opt }))
+        after()
+        r = await p
         await sleep(100) //待客戶端送出QUIT
     }
     finally {
@@ -274,6 +277,97 @@ describe('api-WEmail-smtp', function() {
             assert.strict.equal(r.state, 'rejected')
             assert.strict.ok(r.value instanceof Error)
             assert.strict.equal(r.value.code, 'ESTREAM')
+        })
+
+        it('SN4: 呼叫後改寫Buffer與附件物件(改值、刪鍵、加鍵), 寄出之內容與檔名仍為呼叫當下者', async function() {
+            let html = Buffer.from('<p>AAAA</p>')
+            let content = Buffer.from('AAAA')
+            let raw = Buffer.from('Content-Type: text/plain; name="r.txt"\r\nContent-Disposition: attachment; filename="r.txt"\r\n\r\nAAAA')
+            let a1 = { filename: 'a.txt', content, contentType: 'text/csv', headers: { 'X-A': { prepared: true, value: '1' } } }
+            let a2 = { raw }
+            let { r, mail } = await send({ ...base, emContent: html, emAttachments: [a1, a2] }, {}, () => {
+                html.write('<p>BBBB</p>')
+                content.fill(66)
+                raw.fill(66, raw.length - 4)
+                a1.headers['X-A'].value = '2'
+                a1.filename = 'b.txt'
+                delete a1.contentType
+                a1.path = fpAtt
+                a2.raw = 'B'
+            })
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.equal(mail.html, '<p>AAAA</p>')
+            assert.strict.deepEqual(mail.attachments.map((t) => [t.filename, t.contentType, t.content.toString('utf8')]), [
+                ['a.txt', 'text/csv', 'AAAA'],
+                ['r.txt', 'text/plain', 'AAAA'],
+            ])
+            assert.strict.equal(mail.attachments[0].headers.get('x-a'), '1')
+        })
+
+        it('SN8: 附件path與raw內容物件path之相對路徑於呼叫當下解析, 呼叫後改變工作目錄仍寄出該檔', async function() {
+            let cwd = process.cwd()
+            let rel = path.relative(cwd, fpAtt)
+            assert.strict.ok(!path.isAbsolute(rel), rel)
+            let fdOther = path.join(fdTmp, 'other')
+            fs.mkdirSync(fdOther, { recursive: true })
+            let rawFile = path.join(fdTmp, 'part.txt')
+            fs.writeFileSync(rawFile, 'Content-Type: text/plain; name=part.txt\r\nContent-Disposition: attachment; filename=part.txt\r\n\r\nraw part\r\n')
+            let out
+            try {
+                out = await send({
+                    ...base,
+                    emAttachments: [
+                        { path: rel },
+                        { raw: { path: path.relative(cwd, rawFile) } },
+                        { filename: 'd.txt', path: 'data:text/plain,abc' },
+                    ],
+                }, {}, () => process.chdir(fdOther))
+            }
+            finally {
+                process.chdir(cwd)
+            }
+            assert.strict.equal(out.r.state, 'fulfilled', String(out.r.value))
+            //raw之內容行尾由郵件格式補上, 故比去除行尾之文字
+            assert.strict.deepEqual(out.mail.attachments.map((a) => [a.filename, a.content.toString('utf8').trimEnd()]), [
+                ['att.txt', fs.readFileSync(fpAtt, 'utf8').trimEnd()],
+                ['part.txt', 'raw part'],
+                ['d.txt', 'abc'],
+            ])
+        })
+
+        it('SN5: 附件以href給予時下載該網址(路徑可含空白), 呼叫後改寫httpHeaders與raw內容物件不影響下載', async function() {
+            let reqs = []
+            let web = http.createServer((req, res) => {
+                reqs.push([req.url, req.headers['x-a']])
+                res.end('web-body')
+            })
+            await new Promise((resolve) => web.listen(0, '127.0.0.1', resolve))
+            let url = `http://127.0.0.1:${web.address().port}`
+            try {
+                let httpHeaders = { 'x-a': '1' }
+                let raw = { href: `${url}/raw`, httpHeaders: { 'x-a': '2' } }
+                let { r, mail } = await send({ ...base, emAttachments: [{ filename: 'w.txt', href: `${url}/a b.txt`, httpHeaders }, { raw }] }, {}, () => {
+                    httpHeaders['x-a'] = 'changed'
+                    raw.href = `${url}/changed`
+                    raw.httpHeaders['x-a'] = 'changed'
+                })
+                assert.strict.equal(r.state, 'fulfilled')
+                assert.strict.deepEqual(reqs.sort(), [['/a%20b.txt', '1'], ['/raw', '2']])
+                assert.strict.equal(mail.attachments[0].filename, 'w.txt')
+                assert.strict.equal(mail.attachments[0].content.toString('utf8'), 'web-body')
+            }
+            finally {
+                web.closeAllConnections()
+                await new Promise((resolve) => web.close(resolve))
+            }
+        })
+
+        it('SN6: 附件之內容來源無效時不建立連線', async function() {
+            for (let att of [{ raw: true }, { raw: Buffer.alloc(0) }, { path: ' ' }, { href: 'not a url' }]) {
+                let { r, sessions } = await send({ ...base, emAttachments: att })
+                assert.strict.deepEqual(r, { state: 'rejected', value: 'emAttachments is not valid attachment' })
+                assert.strict.equal(sessions.length, 0) //spec: 不連線即reject
+            }
         })
 
     })

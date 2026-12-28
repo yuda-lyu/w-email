@@ -1,4 +1,6 @@
 import fs from 'fs'
+import path from 'path'
+import tls from 'tls'
 import assert from 'assert'
 import { Readable } from 'stream'
 import nodemailer from 'nodemailer'
@@ -143,6 +145,43 @@ describe('unit-WEmail-opt', function() {
             ['AT2', '附件content為null', { ...base, emAttachments: { filename: 'x.txt', content: null } }, 'emAttachments is not valid attachment'],
             ['AT3', '附件content為無pipe之物件', { ...base, emAttachments: { filename: 'x.txt', content: {} } }, 'emAttachments is not valid attachment'],
             ['AT4', '附件href為數字', { ...base, emAttachments: { filename: 'x.txt', href: 123 } }, 'emAttachments is not valid attachment'],
+            //spec: 內容來源依raw、path、href、content之次序採第一個非falsy者並只檢核該項; raw為非空字串、非空之Buffer或位元組檢視、可讀串流, 或內容物件{ path }、{ href }
+            ['AS1', '附件raw為true', { ...base, emAttachments: { filename: 'x.txt', raw: true } }, 'emAttachments is not valid attachment'],
+            ['AS2', '附件raw為數字', { ...base, emAttachments: { raw: 123 } }, 'emAttachments is not valid attachment'],
+            ['AS3', '附件raw為空物件', { ...base, emAttachments: { raw: {} } }, 'emAttachments is not valid attachment'],
+            ['AS4', '附件raw為陣列', { ...base, emAttachments: { raw: ['a'] } }, 'emAttachments is not valid attachment'],
+            ['AS5', '附件raw為空Buffer', { ...base, emAttachments: { filename: 'x.txt', raw: Buffer.alloc(0) } }, 'emAttachments is not valid attachment'],
+            ['AS6', '附件raw為空Uint8Array', { ...base, emAttachments: [{ raw: new Uint8Array(0) }] }, 'emAttachments[0] is not valid attachment'],
+            ['AS7', '附件raw為ArrayBuffer(非位元組檢視)', { ...base, emAttachments: { raw: new ArrayBuffer(3) } }, 'emAttachments is not valid attachment'],
+            ['AS8', '附件raw為內容物件而path為空白字串', { ...base, emAttachments: { raw: { path: '  ' } } }, 'emAttachments is not valid attachment'],
+            ['AS9', '附件raw為內容物件而href非網址(href優先於path)', { ...base, emAttachments: { raw: { path: 'a.txt', href: 'not a url' } } }, 'emAttachments is not valid attachment'],
+            ['AS10', '附件raw無效時不改用content', { ...base, emAttachments: { raw: true, content: 'x' } }, 'emAttachments is not valid attachment'],
+            ['AS11', '附件path為空白字串', { ...base, emAttachments: { filename: 'x.txt', path: '   ' } }, 'emAttachments is not valid attachment'],
+            ['AS12', '附件path為空白字串時不改用content', { ...base, emAttachments: { path: ' ', content: 'x' } }, 'emAttachments is not valid attachment'],
+            ['AS13', '附件path為數字時不改用content', { ...base, emAttachments: { path: 123, content: 'x' } }, 'emAttachments is not valid attachment'],
+            ['AS14', '附件href為空白字串', { ...base, emAttachments: { filename: 'x.txt', href: '   ' } }, 'emAttachments is not valid attachment'],
+            ['AS15', '附件href非網址', { ...base, emAttachments: { filename: 'x.txt', href: 'not a url' } }, 'emAttachments is not valid attachment'],
+            ['AS16', '附件href為file網址', { ...base, emAttachments: { filename: 'x.txt', href: 'file:///a.txt' } }, 'emAttachments is not valid attachment'],
+            ['AS17', '附件href為ftp網址', { ...base, emAttachments: { filename: 'x.txt', href: 'ftp://example.com/a.txt' } }, 'emAttachments is not valid attachment'],
+            ['AS18', '附件href為data網址(須以path給予)', { ...base, emAttachments: { filename: 'x.txt', href: 'data:text/plain,hi' } }, 'emAttachments is not valid attachment'],
+            ['AS19', '附件href無效時不改用content', { ...base, emAttachments: { href: 'not a url', content: 'x' } }, 'emAttachments is not valid attachment'],
+            ['AS24', '附件href為可轉為網址字串之物件', { ...base, emAttachments: { href: new URL('https://example.com/a.txt') } }, 'emAttachments is not valid attachment'],
+            //spec: 只採附件物件之自有可列舉欄位(nodemailer亦只取這些欄位, 收下即寄出空附件)
+            ['AS20', '附件content為繼承而來', { ...base, emAttachments: Object.assign(Object.create({ content: 'x' }), { filename: 'x.txt' }) }, 'emAttachments is not valid attachment'],
+            ['AS21', '附件content不可列舉', { ...base, emAttachments: Object.defineProperty({ filename: 'x.txt' }, 'content', { value: 'x' }) }, 'emAttachments is not valid attachment'],
+            ['AS22', '附件自JSON剖析而有名為__proto__之欄位', { ...base, emAttachments: JSON.parse('{"filename":"x.txt","__proto__":{"content":"x"}}') }, 'emAttachments is not valid attachment'],
+            //spec: 給予null、undefined、false、0或空字串時視為沒有, NaN、0n等其他值不合規; 陣列元素同此
+            ['NV1', 'toEmails為NaN', { ...base, toEmails: NaN }, 'toEmails is not string or array'],
+            ['NV2', 'toEmails為0n', { ...base, toEmails: 0n }, 'toEmails is not string or array'],
+            ['NV3', 'toEmailsCC為NaN', { ...base, toEmailsCC: NaN }, 'toEmailsCC is not string or array'],
+            ['NV4', 'toEmailsCC為0n', { ...base, toEmailsCC: 0n }, 'toEmailsCC is not string or array'],
+            ['NV5', 'toEmailsBCC為NaN', { ...base, toEmailsBCC: NaN }, 'toEmailsBCC is not string or array'],
+            ['NV6', 'emAttachments為NaN', { ...base, emAttachments: NaN }, 'emAttachments is not object or array'],
+            ['NV7', 'emAttachments為0n', { ...base, emAttachments: 0n }, 'emAttachments is not object or array'],
+            ['NV8', 'toEmails陣列含NaN', { ...base, toEmails: ['a@example.com', NaN] }, 'toEmails[1] is not email'],
+            ['NV9', 'toEmailsBCC陣列含0n', { ...base, toEmailsBCC: [0n] }, 'toEmailsBCC[0] is not email'],
+            ['NV10', 'emAttachments陣列含NaN', { ...base, emAttachments: [null, NaN] }, 'emAttachments[1] is not valid attachment'],
+            ['NV11', 'emAttachments為空白字串', { ...base, emAttachments: '  ' }, 'emAttachments is not object or array'],
             ['T2', 'toEmails為數字', { ...base, toEmails: 123 }, 'toEmails is not string or array'],
             ['T3', 'toEmails為位址物件', { ...base, toEmails: { name: 'A', address: 'a@example.com' } }, 'toEmails is not string or array'],
             ['A08', 'toEmails為逗號串接', { ...base, toEmails: 'a@example.com,b@example.com' }, 'toEmails is not email'],
@@ -229,17 +268,26 @@ describe('unit-WEmail-opt', function() {
             }
         })
 
-        it('T1/T2/T3/T10/T11: 原會同步拋出之收件人輸入一律回傳Promise', async function() {
-            let opts = [
-                { ...base, toEmails: null, toEmailsCC: 'cc@example.com' },
-                { ...base, toEmails: 123 },
-                { ...base, toEmails: { name: 'A', address: 'a@example.com' } },
-                { ...base, toEmailsCC: null },
-                { ...base, toEmailsBCC: null },
+        it('T1/T2/T3/T10/T11: 原會同步拋出之收件人輸入一律回傳Promise, 依收件人規則寄送或reject字串', async function() {
+            //[opt, 預期之寄送對象[to, cc, bcc]或reject字串]; spec: null視為該欄無收件人, 三欄合計至少一位即寄送; 數字與位址物件不合規
+            let exps = [
+                [{ ...base, toEmails: null, toEmailsCC: 'cc@example.com' }, [[], ['cc@example.com'], []]],
+                [{ ...base, toEmails: 123 }, 'toEmails is not string or array'],
+                [{ ...base, toEmails: { name: 'A', address: 'a@example.com' } }, 'toEmails is not string or array'],
+                [{ ...base, toEmailsCC: null }, [['to1@example.com'], [], []]],
+                [{ ...base, toEmailsBCC: null }, [['to1@example.com'], [], []]],
             ]
-            for (let opt of opts) {
+            for (let [opt, exp] of exps) {
+                calls = []
                 let r = await settle(opt)
-                assert.strict.notEqual(r.state, 'thrown')
+                if (typeof exp === 'string') {
+                    assert.strict.deepEqual(r, { state: 'rejected', value: exp })
+                    assert.strict.equal(calls.length, 0)
+                    continue
+                }
+                assert.strict.equal(r.state, 'fulfilled')
+                let m = calls[0].mailOptions
+                assert.strict.deepEqual([m.to, m.cc, m.bcc], exp)
             }
         })
 
@@ -296,6 +344,130 @@ describe('unit-WEmail-opt', function() {
             let r = await settle({ ...all, requireTls: 'zzMARKzz', debug: true, funLog })
             assert.strict.equal(r.state, 'fulfilled')
             assert.strict.deepEqual(msgs, ['[w-email WEmail] invalid opt.requireTls: unknown option, ignored'])
+        })
+
+        it('DB3: 檢核失敗而reject時亦已提示未宣告之欄位名, 且只提示一次', async function() {
+            //spec: 於各欄位檢核之前提示(檢核失敗而reject時亦已提示); 例如toEmails誤寫為toEmail者得no recipients, 由提示得知原因
+            let boom = {
+                enumerable: true,
+                get() {
+                    throw new Error('getter boom')
+                }
+            }
+            let { toEmails, ...noTo } = base
+            //[誤寫之欄位名(每行程只提示一次故各案相異), opt, 預期reject值]
+            let exps = [
+                ['toEmail', { ...noTo, toEmail: toEmails }, 'no recipients'],
+                ['srcMail', { ...base, srcEmail: undefined, srcMail: 'a@example.com' }, 'srcEmail is not email'],
+                ['typoName', { ...base, srcName: {}, typoName: 1 }, 'srcName is not string'],
+                ['typoPW', { ...base, srcPW: {}, typoPW: 1 }, 'srcPW is not string'],
+                ['typoHost', { ...base, srcHost: '', typoHost: 1 }, 'srcHost is not effective string'],
+                ['typoPort', { ...base, srcPort: 0, typoPort: 1 }, 'srcPort is not valid port'],
+                ['typoTitle', { ...base, emTitle: {}, typoTitle: 1 }, 'emTitle is not string'],
+                ['typoContent', { ...base, emContent: {}, typoContent: 1 }, 'emContent is not string'],
+                ['typoAtt', { ...base, emAttachments: 1, typoAtt: 1 }, 'emAttachments is not object or array'],
+                ['typoTo', { ...base, toEmails: 1, typoTo: 1 }, 'toEmails is not string or array'],
+                ['typoCC', { ...base, toEmailsCC: 1, typoCC: 1 }, 'toEmailsCC is not string or array'],
+                ['typoBCC', { ...base, toEmailsBCC: 1, typoBCC: 1 }, 'toEmailsBCC is not string or array'],
+                ['typoTls', { ...base, requireTLS: 1, typoTls: 1 }, 'invalid opt.requireTLS: must be a boolean'],
+                ['typoBoom', Object.defineProperty({ ...base, typoBoom: 1 }, 'srcName', boom), 'getter boom'],
+            ]
+            for (let [key, opt, msg] of exps) {
+                let msgs = []
+                //直接加鍵而不展開: 展開會先行觸發getter
+                opt.debug = true
+                opt.funLog = (m) => msgs.push(m)
+                let r = await settle(opt)
+                assert.strict.equal(r.state, 'rejected', key)
+                assert.strict.equal(r.value instanceof Error ? r.value.message : r.value, msg, key)
+                assert.strict.deepEqual(msgs, [`[w-email WEmail] invalid opt.${key}: unknown option, ignored`], key)
+            }
+            assert.strict.equal(calls.length, 0)
+        })
+
+        it('RD1: 各欄位只讀取一次且早於opt.debug, 先行讀取不改變檢核之次序', async function() {
+            //檢測之值即使用之值; 診斷用之debug不得先於業務欄位讀取
+            let keys = ['srcEmail', 'srcName', 'srcPW', 'srcHost', 'srcPort', 'emTitle', 'emContent', 'emAttachments', 'toEmails', 'toEmailsCC', 'toEmailsBCC', 'requireTLS']
+            let names = []
+            let opt = {}
+            for (let key of [...keys, 'debug']) {
+                Object.defineProperty(opt, key, {
+                    get() {
+                        names.push(key)
+                        return base[key]
+                    }
+                })
+            }
+            let r = await settle(opt)
+            assert.strict.equal(r.state, 'fulfilled')
+            assert.strict.deepEqual([...names].sort(), [...keys, 'debug'].sort())
+            assert.strict.equal(names[names.length - 1], 'debug')
+            //srcName讀取拋錯而srcEmail不合規者, 仍先得srcEmail之訊息
+            let opt2 = Object.defineProperty({ ...base, srcEmail: 'bad' }, 'srcName', {
+                get() {
+                    throw new Error('getter boom')
+                }
+            })
+            assert.strict.deepEqual(await settle(opt2), { state: 'rejected', value: 'srcEmail is not email' })
+        })
+
+        it('RD2: 收件人與附件之陣列元素、附件之各欄位只讀取一次, 檢核之值即寄送之值', async function() {
+            //每次讀取回傳不同值者: 第1次為合規之值, 其後為不合規之值
+            let count = {}
+            let once = (o, key, name, v, bad) => Object.defineProperty(o, key, {
+                enumerable: true,
+                get() {
+                    count[name] = (count[name] || 0) + 1
+                    return count[name] === 1 ? v : bad
+                }
+            })
+            let att = {}
+            once(att, 'filename', 'filename', 'a.txt', 123)
+            once(att, 'content', 'content', 'body', 123)
+            once(att, 'cid', 'cid', 'c1', 123)
+            let raw = {}
+            once(raw, 'path', 'raw.path', 'a.eml', 123)
+            once(raw, 'href', 'raw.href', undefined, 123)
+            let atts = once([null, { raw }], '0', 'atts[0]', att, {})
+            let r = await settle({
+                ...base,
+                toEmails: once(['x'], '0', 'to[0]', 'a@example.com', 'bad'),
+                toEmailsCC: once(['x', 'c@example.com'], '0', 'cc[0]', '', 'bad'),
+                emAttachments: atts,
+            })
+            assert.strict.equal(r.state, 'fulfilled')
+            let m = calls[0].mailOptions
+            assert.strict.deepEqual(m.to, ['a@example.com'])
+            assert.strict.deepEqual(m.cc, ['c@example.com'])
+            assert.strict.deepEqual({ ...m.attachments[0] }, { filename: 'a.txt', content: 'body', cid: 'c1' })
+            assert.strict.equal(m.attachments[1].raw.path, path.resolve('a.eml')) //本機之相對路徑於呼叫當下解析
+            assert.strict.equal(m.attachments[1].raw.href, undefined)
+            assert.strict.deepEqual(count, { 'to[0]': 1, 'cc[0]': 1, 'atts[0]': 1, 'filename': 1, 'content': 1, 'cid': 1, 'raw.path': 1, 'raw.href': 1 })
+        })
+
+        it('RD3: 網域檢核逐字元掃描, 不將字串展開成陣列', async function() {
+            //展開([...s])經由字串之迭代器, 過長之輸入會配置同長度之陣列; 以計數代替記憶體量測
+            let iterOri = String.prototype[Symbol.iterator]
+            let n = 0
+            let rs = []
+            try {
+                // eslint-disable-next-line no-extend-native
+                String.prototype[Symbol.iterator] = function() {
+                    if (String(this).includes('zzdomain')) {
+                        n++
+                    }
+                    return iterOri.call(this)
+                }
+                rs.push(await settle({ ...base, toEmails: 'user@zzdomain.com' }))
+                rs.push(await settle({ ...base, toEmails: 'user@zzdomain例.測試' }))
+                rs.push(await settle({ ...base, toEmails: 'user@zzdomain例.測試/a' }))
+            }
+            finally {
+                // eslint-disable-next-line no-extend-native
+                String.prototype[Symbol.iterator] = iterOri
+            }
+            assert.strict.deepEqual(rs.map((r) => r.state), ['fulfilled', 'fulfilled', 'rejected'])
+            assert.strict.equal(n, 0)
         })
 
         it('DB2: 程式宣告之欄位名與JSDoc之opt欄位相同', function() {
@@ -456,6 +628,171 @@ describe('unit-WEmail-opt', function() {
                 let r = await settle(opt)
                 assert.strict.equal(r.state, 'fulfilled')
                 assert.strict.equal(calls.length, 1)
+            }
+        })
+
+        it('ID1: 網域含非ASCII字元(不論位置)才轉為punycode, ASCII網域原樣交出', async function() {
+            let exps = [
+                ['user@例.com', 'user@xn--fsq.com'],
+                ['user@a.測試', 'user@a.xn--g6w251d'],
+                ['user@Example.COM', 'user@Example.COM'],
+            ]
+            for (let [email, exp] of exps) {
+                calls = []
+                let r = await settle({ ...base, toEmails: email })
+                assert.strict.equal(r.state, 'fulfilled', email)
+                assert.strict.deepEqual(calls[0].mailOptions.to, [exp])
+            }
+        })
+
+        it('ID2: 國際化網域內含空白、控制字元或網址之分隔字元(不論位置)時拒絕, 不改寄至剖析後之網域', async function() {
+            for (let domain of ['/例.測試', '例.測試/a', '例.測試:80', '例%41.測試', '例\t子.測試', '例\n子.測試', '例\\a.測試', '例?a.測試', '例#a.測試', '例 a.測試', '例[a].測試']) {
+                let r = await settle({ ...base, toEmails: `user@${domain}` })
+                assert.strict.deepEqual(r, { state: 'rejected', value: 'toEmails is not email' }, JSON.stringify(domain))
+            }
+            assert.strict.equal(calls.length, 0)
+        })
+
+        it('AS23: 附件之各種內容來源通過檢核, 其他nodemailer欄位原樣交出', async function() {
+            let stream = Readable.from(['x'])
+            //[附件, 交給nodemailer之附件]
+            let exps = [
+                [{ raw: 'a' }, { raw: 'a' }],
+                [{ raw: Readable.from(['x']) }, null],
+                [{ raw: { path: 'a.eml' } }, { raw: { path: path.resolve('a.eml') } }],
+                [{ raw: { path: 5, href: 'http://127.0.0.1/a' } }, { raw: { path: 5, href: 'http://127.0.0.1/a' } }],
+                [{ raw: '', path: 'a.txt' }, { raw: '', path: path.resolve('a.txt') }],
+                [{ path: 'a.txt', href: 'not a url', content: 5 }, { path: path.resolve('a.txt'), href: 'not a url', content: 5 }],
+                [{ path: path.resolve('a b.txt') }, { path: path.resolve('a b.txt') }],
+                [{ path: 'HTTPS://example.com/a' }, { path: 'HTTPS://example.com/a' }],
+                [{ path: 'http:a.txt' }, { path: path.resolve('http:a.txt') }], //無雙斜線者nodemailer視為本機檔案
+                [{ path: 'data:text/plain,hi' }, { path: 'data:text/plain,hi' }],
+                [{ path: '', content: '' }, { path: '', content: '' }],
+                [{ path: false, href: 'HTTPS://example.com/a' }, { path: false, href: 'HTTPS://example.com/a' }],
+                [{ href: ' http://127.0.0.1/a b.txt ' }, { href: ' http://127.0.0.1/a b.txt ' }],
+                [{ filename: null, content: 'x' }, { filename: null, content: 'x' }],
+                [{ content: stream }, { content: stream }],
+                [{ content: 'YQ==', encoding: 'base64', cid: 'c1', contentType: 'text/csv', contentDisposition: 'inline', contentTransferEncoding: false }, { content: 'YQ==', encoding: 'base64', cid: 'c1', contentType: 'text/csv', contentDisposition: 'inline', contentTransferEncoding: false }],
+                [{ content: 'x', headers: { 'X-A': ['1', '2'], 'X-B': { prepared: true, value: '3' } } }, { content: 'x', headers: { 'X-A': ['1', '2'], 'X-B': { prepared: true, value: '3' } } }],
+                [{ content: 'x', headers: [{ key: 'X-A', value: '1' }] }, { content: 'x', headers: [{ key: 'X-A', value: '1' }] }],
+            ]
+            for (let [i, [att, exp]] of exps.entries()) {
+                calls = []
+                let r = await settle({ ...base, emAttachments: att })
+                assert.strict.equal(r.state, 'fulfilled', `#${i}`)
+                let a = calls[0].mailOptions.attachments
+                assert.strict.equal(a.length, 1, `#${i}`)
+                if (exp === null) {
+                    assert.strict.ok(a[0].raw === att.raw, `#${i}`) //串流原樣交出
+                    continue
+                }
+                for (let k of Object.keys(exp)) {
+                    if (exp[k] === stream) {
+                        assert.strict.ok(a[0][k] === stream, `#${i}`)
+                        continue
+                    }
+                    assert.strict.deepEqual(JSON.parse(JSON.stringify(a[0][k])), exp[k], `#${i} ${k}`) //只比有值之鍵
+                }
+                assert.strict.deepEqual(Object.keys(a[0]), Object.keys(exp), `#${i}`)
+            }
+        })
+
+    })
+
+    describe('呼叫後改動傳入之物件不影響已交出之信件', function() {
+        //spec: 各欄位於呼叫當下讀取一次並取副本(含附件物件、附件內之Buffer與emContent之Buffer)
+
+        //sent, 呼叫(不等待)後立即執行mutate, 回傳交給nodemailer之信件選項
+        let sent = async(opt, mutate) => {
+            let p = settle(opt)
+            mutate()
+            let r = await p
+            assert.strict.equal(r.state, 'fulfilled')
+            return calls[calls.length - 1].mailOptions
+        }
+
+        it('SN1: 附件物件之改值、刪鍵、加上原本沒有之鍵', async function() {
+            let att = { filename: 'a.txt', content: 'AAAA', cid: 'c1' }
+            let atts = [att]
+            let m = await sent({ ...base, emAttachments: atts }, () => {
+                att.filename = 'b.txt'
+                att.content = 'BBBB'
+                delete att.cid
+                att.path = 'b.txt'
+                atts.push({ filename: 'c.txt', content: 'CCCC' })
+            })
+            assert.strict.deepEqual(m.attachments, [{ filename: 'a.txt', content: 'AAAA', cid: 'c1' }])
+        })
+
+        it('SN2: 附件之headers、httpHeaders、tls與raw內容物件之改值、刪鍵、加鍵', async function() {
+            let mk = () => ({
+                headers: { 'X-A': '1', 'X-B': ['2', { prepared: true, value: '3' }], 'X-C': { prepared: true, value: '4' } },
+                httpHeaders: { 'x-a': '1', 'x-b': '2' },
+                tls: { rejectUnauthorized: true, ca: ['ca1'] },
+            })
+            let edit = (o) => {
+                o.headers['X-A'] = 'changed'
+                o.headers['X-B'].push('changed')
+                o.headers['X-B'][1].value = 'changed'
+                delete o.headers['X-C'].prepared
+                o.headers['X-D'] = 'changed'
+                o.httpHeaders['x-a'] = 'changed'
+                delete o.httpHeaders['x-b']
+                o.httpHeaders['x-c'] = 'changed'
+                o.tls.rejectUnauthorized = false
+                o.tls.ca[0] = 'changed'
+                o.tls.servername = 'changed'
+            }
+            let a1 = { href: 'http://127.0.0.1/a', ...mk() }
+            let a2 = { content: 'x', headers: [{ key: 'X-A', value: [{ prepared: true, value: '1' }] }] }
+            let raw = { href: 'http://127.0.0.1/a', httpHeaders: mk().httpHeaders, tls: mk().tls }
+            let m = await sent({ ...base, emAttachments: [a1, a2, { raw }] }, () => {
+                edit(a1)
+                a2.headers[0].value[0].value = 'changed'
+                a2.headers.push({ key: 'X-B', value: 'changed' })
+                edit({ headers: mk().headers, httpHeaders: raw.httpHeaders, tls: raw.tls })
+                raw.href = 'http://127.0.0.1/changed'
+                raw.path = 'changed'
+            })
+            assert.strict.deepEqual(m.attachments[0], { href: 'http://127.0.0.1/a', ...mk() })
+            assert.strict.deepEqual(m.attachments[1], { content: 'x', headers: [{ key: 'X-A', value: [{ prepared: true, value: '1' }] }] })
+            assert.strict.deepEqual(m.attachments[2], { raw: { path: undefined, href: 'http://127.0.0.1/a', httpHeaders: mk().httpHeaders, tls: mk().tls } })
+        })
+
+        it('SN7: 附件tls內之實例與函數原樣交出', async function() {
+            //secureContext握有原生資源, 其複本不可用於連線
+            let secureContext = tls.createSecureContext()
+            let checkServerIdentity = () => undefined
+            let set = { secureContext, checkServerIdentity }
+            let m = await sent({ ...base, emAttachments: [{ href: 'https://127.0.0.1/a', tls: set }, { raw: { href: 'https://127.0.0.1/a', tls: set } }] }, () => {
+                delete set.secureContext
+            })
+            for (let t of [m.attachments[0].tls, m.attachments[1].raw.tls]) {
+                assert.strict.ok(t.secureContext === secureContext)
+                assert.strict.ok(t.checkServerIdentity === checkServerIdentity)
+            }
+        })
+
+        it('SN3: 附件content、raw與emContent之Buffer及位元組檢視改寫位元組', async function() {
+            let html = Buffer.from('<p>AAAA</p>')
+            let content = Buffer.from('AAAA')
+            let raw = Buffer.from('\r\nAAAA')
+            //非Buffer之位元組檢視, 只取其範圍內之位元組
+            let bytes = new Uint8Array(Buffer.from('--\r\nAAAA--'))
+            let view = bytes.subarray(2, 8)
+            let dv = new DataView(bytes.buffer, 2, 6)
+            let m = await sent({ ...base, emContent: html, emAttachments: [{ content }, { raw }, { raw: view }, { raw: dv }] }, () => {
+                for (let b of [html, content, raw, bytes]) {
+                    b.fill(66)
+                }
+            })
+            assert.strict.ok(Buffer.isBuffer(m.html))
+            assert.strict.equal(m.html.toString('utf8'), '<p>AAAA</p>')
+            assert.strict.ok(Buffer.isBuffer(m.attachments[0].content))
+            assert.strict.equal(m.attachments[0].content.toString('utf8'), 'AAAA')
+            for (let i of [1, 2, 3]) {
+                assert.strict.ok(Buffer.isBuffer(m.attachments[i].raw), String(i))
+                assert.strict.equal(m.attachments[i].raw.toString('utf8'), '\r\nAAAA', String(i))
             }
         })
 
