@@ -363,7 +363,7 @@ describe('api-WEmail-smtp', function() {
         })
 
         it('SN6: 附件之內容來源無效時不建立連線', async function() {
-            for (let att of [{ raw: true }, { raw: Buffer.alloc(0) }, { path: ' ' }, { href: 'not a url' }]) {
+            for (let att of [{ raw: true }, { raw: Buffer.alloc(0) }, { raw: { path: 'http://127.0.0.1/a.eml' } }, { path: ' ' }, { href: 'not a url' }]) {
                 let { r, sessions } = await send({ ...base, emAttachments: att })
                 assert.strict.deepEqual(r, { state: 'rejected', value: 'emAttachments is not valid attachment' })
                 assert.strict.equal(sessions.length, 0) //spec: 不連線即reject

@@ -114,7 +114,7 @@ resolve回傳物件`{ response, accepted, rejected }`:
 
 | 欄位 | 可給之值 |
 |---|---|
-| `raw` | 已組好之MIME段落:非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流,或內容物件`{ path }`、`{ href }`(http與https網址須以`href`給予) |
+| `raw` | 已組好之MIME段落:非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流,或內容物件`{ path }`、`{ href }`(兩者皆給時採`href`):其`path`收本機路徑(相對路徑以呼叫當下之工作目錄為準)與data網址,http與https網址須以`href`給予;其`href`收http與https網址,不收data網址 |
 | `path` | 非空白字串:本機路徑(相對路徑以呼叫當下之工作目錄為準)、http或https網址、data網址 |
 | `href` | http或https網址字串 |
 | `content` | 字串(可為空字串)、Buffer或可讀串流 |
@@ -126,6 +126,12 @@ resolve回傳物件`{ response, accepted, rejected }`:
 
 ## Breaking changes
 
+晚於1.1.84。以下為呼叫端可觀察之改變與需配合事項：
+
+| 項目 | 原本 | 現在 | 安裝方須配合 |
+|---|---|---|---|
+| 附件`raw`內容物件之`path`為http或https網址(不分大小寫，未另給`href`) | 連線後才reject Error物件（`code`為`'ESTREAM'`） | 不連線即reject，訊息同其他不合規之附件（如`'emAttachments is not valid attachment'`），為固定字串而非Error物件 | 網址改以`href`給予；以`code`判斷此類錯誤者，改為亦判斷字串 |
+
 晚於1.1.83。以下為呼叫端可觀察之改變與需配合事項：
 
 | 項目 | 原本 | 現在 | 安裝方須配合 |
@@ -135,7 +141,7 @@ resolve回傳物件`{ response, accepted, rejected }`:
 | 附件之`raw`為空Buffer | 照常寄送，附件為空 | 同上 | 不需要該附件者移除，需要空附件者改給`content: ''` |
 | 附件之`content`為繼承而來或不可列舉之欄位 | 照常寄送，但附件為空 | 同上 | 改為附件物件自有之可列舉欄位，例如`{ filename: a.filename, content: a.content }` |
 | 附件之`raw`、`path`、`href`為無法讀取之值（如`raw: true`、空白字串、非http與https之`href`；另給`content`者亦同） | 連線後才reject Error物件（`code`為`'ESTREAM'`） | 同上，為固定字串而非Error物件 | 以`code`判斷此類錯誤者，改為亦判斷字串 |
-| 呼叫後（未等待完成）改寫`emContent`或附件之Buffer、附件之`headers`、`httpHeaders`、`tls`與`raw`內容物件 | 可能寄出改寫後之內容 | 寄出呼叫當下之內容 | 無；刻意於呼叫後才填入內容者，改為填妥後再呼叫 |
+| 呼叫後（未等待完成）改寫`emContent`或附件之Buffer、附件之`headers`、`httpHeaders`、`tls`與`raw`內容物件 | 可能寄出改寫後之內容 | 寄出呼叫當下之內容（`tls`內之物件與Buffer除外，不取副本） | 無；刻意於呼叫後才填入內容者，改為填妥後再呼叫 |
 | `opt.debug`為`true`時之未宣告欄位提示 | 各欄位皆合規時才提示 | 於檢核之前提示，檢核失敗時亦有 | 無 |
 
 晚於1.1.80。以下為呼叫端可觀察之改變與需配合事項：

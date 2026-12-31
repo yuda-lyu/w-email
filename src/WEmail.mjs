@@ -157,9 +157,15 @@ function isPath(v) {
 }
 
 
+//isHttpPath, path是否為http或https網址(判定同nodemailer: 不分大小寫, 無雙斜線者為本機檔案)
+function isHttpPath(v) {
+    return /^https?:\/\//i.test(v)
+}
+
+
 //toAbsPath, 附件path之快照: 本機之相對路徑於呼叫當下解析為絕對路徑, 使呼叫後改變工作目錄不影響已交出之信件; http、https與data網址原樣(判定同nodemailer)
 function toAbsPath(v) {
-    return /^(?:https?:\/\/|data:)/i.test(v) ? v : path.resolve(v)
+    return isHttpPath(v) || /^data:/i.test(v) ? v : path.resolve(v)
 }
 
 
@@ -229,7 +235,7 @@ function snapRaw(v) {
     if (r.href) {
         return isHref(r.href) ? r : null
     }
-    if (!isPath(r.path)) {
+    if (!isPath(r.path) || isHttpPath(r.path)) { //nodemailer對內容物件之path只解碼data網址, 其餘皆當本機檔案開啟, 故http與https網址須以href給予
         return null
     }
     r.path = toAbsPath(r.path)
@@ -323,7 +329,7 @@ function normAttachments(v) {
  * - 可為附件物件或附件物件陣列；給予null、undefined、false、0或空字串時視為無附件，陣列內為上列各值或空白字串之元素略過。NaN、0n等其他值不合規。
  * - 只採附件物件之自有可列舉欄位(繼承而來者不採計)，nodemailer之其他附件欄位(如cid、contentType、encoding、headers)可一併給予。
  * - 每個附件物件須具下列內容來源之一，同時給予數種時依此次序採第一個非falsy者並只檢核該項：
- *    - `raw`：已組好之MIME段落，可為非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流，或內容物件`{ path }`、`{ href }`(規則同下，兩者皆給時採href；此時path為http或https網址者不會下載，須改用href)。
+ *    - `raw`：已組好之MIME段落，可為非空字串、非空之Buffer或位元組檢視(TypedArray、DataView)、可讀串流，或內容物件`{ path }`、`{ href }`(兩者皆給時採href)：其path收本機路徑(相對路徑以呼叫當下之工作目錄為準)與data網址，http與https網址須以href給予；其href收http與https網址，不收data網址。
  *    - `path`：非空白字串，可為本機路徑(相對路徑以呼叫當下之工作目錄為準)、http或https網址、data網址。
  *    - `href`：http或https網址字串；data網址請改以path給予。
  *    - `content`：字串(可為空字串)、Buffer或可讀串流。

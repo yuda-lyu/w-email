@@ -4,6 +4,7 @@ import tls from 'tls'
 import assert from 'assert'
 import { Readable } from 'stream'
 import nodemailer from 'nodemailer'
+import { simpleParser } from 'mailparser'
 import WEmail from '../src/WEmail.mjs'
 
 
@@ -166,6 +167,10 @@ describe('unit-WEmail-opt', function() {
             ['AS18', '附件href為data網址(須以path給予)', { ...base, emAttachments: { filename: 'x.txt', href: 'data:text/plain,hi' } }, 'emAttachments is not valid attachment'],
             ['AS19', '附件href無效時不改用content', { ...base, emAttachments: { href: 'not a url', content: 'x' } }, 'emAttachments is not valid attachment'],
             ['AS24', '附件href為可轉為網址字串之物件', { ...base, emAttachments: { href: new URL('https://example.com/a.txt') } }, 'emAttachments is not valid attachment'],
+            //spec: raw內容物件之path收本機路徑與data網址, http與https網址須以href給予(不分大小寫)
+            ['AS25', '附件raw內容物件之path為http網址', { ...base, emAttachments: { raw: { path: 'http://127.0.0.1/a.eml' } } }, 'emAttachments is not valid attachment'],
+            ['AS26', '附件raw內容物件之path為https網址(大寫)', { ...base, emAttachments: [{ content: 'x' }, { raw: { path: 'HTTPS://127.0.0.1/a.eml', href: '' } }] }, 'emAttachments[1] is not valid attachment'],
+            ['AS27', '附件raw內容物件之href為data網址(須以path給予)', { ...base, emAttachments: { raw: { href: 'data:text/plain,hi' } } }, 'emAttachments is not valid attachment'],
             //spec: 只採附件物件之自有可列舉欄位(nodemailer亦只取這些欄位, 收下即寄出空附件)
             ['AS20', '附件content為繼承而來', { ...base, emAttachments: Object.assign(Object.create({ content: 'x' }), { filename: 'x.txt' }) }, 'emAttachments is not valid attachment'],
             ['AS21', '附件content不可列舉', { ...base, emAttachments: Object.defineProperty({ filename: 'x.txt' }, 'content', { value: 'x' }) }, 'emAttachments is not valid attachment'],
@@ -661,6 +666,9 @@ describe('unit-WEmail-opt', function() {
                 [{ raw: Readable.from(['x']) }, null],
                 [{ raw: { path: 'a.eml' } }, { raw: { path: path.resolve('a.eml') } }],
                 [{ raw: { path: 5, href: 'http://127.0.0.1/a' } }, { raw: { path: 5, href: 'http://127.0.0.1/a' } }],
+                [{ raw: { path: 'http://127.0.0.1/b', href: 'http://127.0.0.1/a' } }, { raw: { path: 'http://127.0.0.1/b', href: 'http://127.0.0.1/a' } }], //兩者皆給時採href, 不檢核path
+                [{ raw: { path: 'DATA:text/plain,hi' } }, { raw: { path: 'DATA:text/plain,hi' } }],
+                [{ raw: { path: 'http:a.eml' } }, { raw: { path: path.resolve('http:a.eml') } }], //無雙斜線者為本機檔案
                 [{ raw: '', path: 'a.txt' }, { raw: '', path: path.resolve('a.txt') }],
                 [{ path: 'a.txt', href: 'not a url', content: 5 }, { path: path.resolve('a.txt'), href: 'not a url', content: 5 }],
                 [{ path: path.resolve('a b.txt') }, { path: path.resolve('a b.txt') }],
@@ -694,6 +702,30 @@ describe('unit-WEmail-opt', function() {
                     assert.strict.deepEqual(JSON.parse(JSON.stringify(a[0][k])), exp[k], `#${i} ${k}`) //只比有值之鍵
                 }
                 assert.strict.deepEqual(Object.keys(a[0]), Object.keys(exp), `#${i}`)
+            }
+        })
+
+        it('AS28: 附件raw內容物件之path為data網址者, 寄出解碼後之MIME段落', async function() {
+            //spec: raw內容物件之path收data網址. 以真正之nodemailer組信而不連線(streamTransport), 收下整封信後剖析
+            let part = 'Content-Type: text/plain; name="r.txt"\r\nContent-Disposition: attachment; filename="r.txt"\r\n\r\nhi 中文'
+            for (let [i, url] of [
+                `data:message/rfc822,${encodeURIComponent(part)}`,
+                `data:message/rfc822;base64,${Buffer.from(part).toString('base64')}`,
+            ].entries()) {
+                let msg = null
+                nodemailer.createTransport = () => {
+                    let tr = createTransportOri.call(nodemailer, { streamTransport: true, buffer: true })
+                    return {
+                        sendMail: (mailOptions, cb) => tr.sendMail(mailOptions, (err, info) => {
+                            msg = info?.message
+                            cb(err, { response: '250 stub response', accepted: [], rejected: [] })
+                        }),
+                    }
+                }
+                let r = await settle({ ...base, emAttachments: { raw: { path: url } } })
+                assert.strict.equal(r.state, 'fulfilled', `#${i} ${r.value}`)
+                let mail = await simpleParser(msg)
+                assert.strict.deepEqual(mail.attachments.map((a) => [a.filename, a.content.toString('utf8')]), [['r.txt', 'hi 中文']], `#${i}`)
             }
         })
 
@@ -759,8 +791,8 @@ describe('unit-WEmail-opt', function() {
             assert.strict.deepEqual(m.attachments[2], { raw: { path: undefined, href: 'http://127.0.0.1/a', httpHeaders: mk().httpHeaders, tls: mk().tls } })
         })
 
-        it('SN7: 附件tls內之實例與函數原樣交出', async function() {
-            //secureContext握有原生資源, 其複本不可用於連線
+        it('SN7: 附件tls為新物件, 其內之實例與函數原樣交出', async function() {
+            //spec: 附件tls內之物件不取副本, tls本身取副本. secureContext握有原生資源, 其複本不可用於連線
             let secureContext = tls.createSecureContext()
             let checkServerIdentity = () => undefined
             let set = { secureContext, checkServerIdentity }
@@ -768,6 +800,7 @@ describe('unit-WEmail-opt', function() {
                 delete set.secureContext
             })
             for (let t of [m.attachments[0].tls, m.attachments[1].raw.tls]) {
+                assert.strict.ok(t !== set, 'tls須為新物件')
                 assert.strict.ok(t.secureContext === secureContext)
                 assert.strict.ok(t.checkServerIdentity === checkServerIdentity)
             }

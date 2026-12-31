@@ -93,7 +93,7 @@
 | `tls` 內之 Buffer(如憑證)、物件、類別實例、函數 | 原樣交出 | 刻意不套 |
 
 - **盤點指令**:`git grep -nE "Buffer\.(isBuffer|from)|ArrayBuffer\.isView|cloneData\(|copyKeys\(|snapSetting\(" -- src`:新增收物件或 Buffer 之欄位時,逐一對照上表.
-- **對應測試**:`unit-WEmail-opt` 之 RD1、RD2(讀取一次)、SN1~SN3(改值、刪鍵、加鍵、改寫位元組)、SN7(`tls` 內之實例原樣交出);`api-WEmail-smtp` 之 SN4、SN5、SN8(經真正之 nodemailer 寄至假 SMTP;SN8 為呼叫後改變工作目錄).
+- **對應測試**:`unit-WEmail-opt` 之 RD1、RD2(讀取一次)、SN1~SN3(改值、刪鍵、加鍵、改寫位元組)、SN7(`tls` 為新物件而其內之實例原樣交出);`api-WEmail-smtp` 之 SN4、SN5、SN8(經真正之 nodemailer 寄至假 SMTP;SN8 為呼叫後改變工作目錄).
 - **破壞性變更**:README〈Breaking changes〉之「呼叫後改寫」一列.
 
 ## R07 收件人與附件「沒有」之值為列舉,不以 falsy 判斷
@@ -110,12 +110,13 @@
 
 | 來源 | 收 | 拒 |
 |---|---|---|
-| `raw` | 非空字串;非空之 Buffer、TypedArray、DataView;具 `pipe` 函數者;內容物件 `{ path }`、`{ href }`(`href` 優先) | `true`、數字、`{}`、陣列、空 Buffer、`ArrayBuffer` |
+| `raw` | 非空字串;非空之 Buffer、TypedArray、DataView;具 `pipe` 函數者;內容物件 `{ path }`、`{ href }`(`href` 優先):`path` 收本機路徑與 data 網址,`href` 收 http 與 https 網址 | `true`、數字、`{}`、陣列、空 Buffer、`ArrayBuffer`;內容物件之 `path` 為 http 或 https 網址(`isHttpPath`,不分大小寫)、`href` 為 data 網址 |
 | `path` | 非空白字串(本機路徑、http 或 https 網址、data 網址) | 空白字串、非字串 |
 | `href` | 剖析後協定為 http 或 https 之字串 | 空白字串、非網址、其他協定(含 data、file、ftp)、`URL` 物件 |
 | `content` | 字串(可為空字串)、Buffer、具 `pipe` 函數者 | 其他 |
 
+- **內容物件之 `path` 與附件本身之 `path` 規則不同**:nodemailer 只對附件本身之 `path` 下載 http 與 https 網址;內容物件之 `path` 只解碼 data 網址,其餘皆以本機檔案開啟(10.6.7 之 `dist/esm/mime-node/index.js:1049`～`1068`),故 http 與 https 網址收下必於連線後失敗.
 - **只採自有可列舉欄位**:nodemailer 只取這些欄位,繼承而來或不可列舉之 `content` 若收下,寄出之附件為空.
-- **站點全集**:`snapAttachment`、`snapRaw` 各 1 處 ⇒ 已套.升級 nodemailer 時重核其附件來源之次序與 `raw` 內容物件之欄位.
-- **對應測試**:`unit-WEmail-opt` 之 M、AT 系列、AS1~AS22、AS24(拒絕)、AS23(收下);`api-WEmail-smtp` 之 SN6(不建立連線)、A23(路徑不存在者仍為連線後之 Error).
+- **站點全集**:`snapAttachment`、`snapRaw` 各 1 處,`isHttpPath` 之呼叫 2 處(`snapRaw` 拒絕、`toAbsPath` 原樣) ⇒ 已套.升級 nodemailer 時重核其附件來源之次序與 `raw` 內容物件之欄位.
+- **對應測試**:`unit-WEmail-opt` 之 M、AT 系列、AS1~AS22、AS24~AS27(拒絕)、AS23(收下)、AS28(內容物件之 data 網址經真正之 nodemailer 組信);`api-WEmail-smtp` 之 SN6(不建立連線)、A23(路徑不存在者仍為連線後之 Error).
 - **破壞性變更**:README〈Breaking changes〉之附件各列.
